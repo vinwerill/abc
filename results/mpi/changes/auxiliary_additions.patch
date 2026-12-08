@@ -1,0 +1,2242 @@
+--- /dev/null
++++ b/benchmarks/check_mpi_environment.py
+@@ -0,0 +1,87 @@
++"""Reproducible WSL/Linux preflight. No performance claims from smoke timings."""
++import datetime
++import json
++import os
++from pathlib import Path
++import platform
++import shutil
++import subprocess
++
++ROOT = Path(__file__).resolve().parents[1]
++STAMP = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
++OUT = ROOT / 'results' / 'mpi' / 'preflight' / STAMP
++OUT.mkdir(parents=True, exist_ok=False)
++checks = []
++
++
++def run(name, command, timeout=60):
++    try:
++        result = subprocess.run(command, cwd=ROOT, text=True,
++                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
++                                timeout=timeout)
++        code, output = result.returncode, result.stdout
++    except (OSError, subprocess.TimeoutExpired) as error:
++        code, output = -1, str(error)
++    (OUT / (name + '.log')).write_text(output, encoding='utf-8')
++    checks.append({'check': name, 'command': command, 'exit_code': code,
++                   'log': str(OUT / (name + '.log'))})
++    print(f'{name}: exit={code}', flush=True)
++    return code, output
++
++
++tools = {name: shutil.which(name) for name in (
++    'gcc', 'g++', 'make', 'cmake', 'mpicc', 'mpicxx', 'mpirun', 'python3',
++    'git', 'numactl', 'taskset', 'perf', 'srun', 'sbatch', 'sinfo', 'sacct')}
++run('cpu', ['lscpu'])
++run('cpu_mapping', ['lscpu', '-e=CPU,NODE,SOCKET,CORE,ONLINE'])
++run('numa', ['numactl', '--hardware'])
++run('memory', ['free', '-h'])
++run('disk', ['df', '-h', '.', '/tmp', '/'])
++run('os', ['cat', '/etc/os-release'])
++run('compiler', ['g++', '--version'])
++run('mpi_compiler', ['mpicxx', '--showme:version'])
++run('mpi_runtime', ['ompi_info', '--version'])
++run('mpi_launcher_version', ['mpirun', '--version'])
++run('cmake', ['cmake', '--version'])
++run('git_commit', ['git', 'rev-parse', 'HEAD'])
++run('epfl_commit', ['git', '-C', 'benchmarks/epfl', 'rev-parse', 'HEAD'])
++run('perf_hardware', ['perf', 'stat', '-e', 'cycles,instructions', '--', 'true'])
++run('plotting', ['python3', '-c',
++    "import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as p; "
++    "import numpy as np; "
++    "p.plot(np.arange(3),np.arange(3)); "
++    f"p.savefig({str(OUT / 'plot_probe.png')!r},dpi=200); "
++    f"p.savefig({str(OUT / 'plot_probe.svg')!r}); "
++    "print('numpy='+np.__version__+' matplotlib='+matplotlib.__version__)"])
++run('memory_interfaces', ['python3', '-c',
++    "from pathlib import Path; import resource; "
++    "print('getrusage=',resource.getrusage(resource.RUSAGE_SELF).ru_maxrss); "
++    "print(Path('/proc/self/status').read_text()); "
++    "print(Path('/proc/self/smaps_rollup').read_text())"])
++binary = OUT / 'mpi_environment_probe'
++code, _ = run('mpi_compile', ['mpicxx', '-std=c++17', '-O2', '-Wall', '-Wextra',
++    '-pthread', 'benchmarks/mpi_environment_probe.cpp', '-o', str(binary)])
++if code == 0:
++    for ranks in (1, 2, 4):
++        run(f'mpi_pthread_{ranks}_ranks', ['mpirun', '--bind-to', 'none',
++            '--nooversubscribe', '-np', str(ranks), str(binary)])
++
++memory = dict(line.split(':', 1) for line in Path('/proc/meminfo').read_text().splitlines())
++summary = {
++    'timestamp_utc': STAMP, 'hostname': platform.node(), 'platform': platform.platform(),
++    'tools': tools, 'allowed_logical_cpus': sorted(os.sched_getaffinity(0)),
++    'memory_info': memory, 'workspace_free_bytes': shutil.disk_usage(ROOT).free,
++    'slurm_environment': {k: v for k, v in os.environ.items() if k.startswith('SLURM_')},
++    'epfl_aig_files': len(list((ROOT / 'benchmarks/epfl').rglob('*.aig'))),
++    'checks': checks,
++    'limitations': [
++        'Single WSL host; no multi-node or heterogeneous cluster allocation supplied.',
++        'WSL virtual topology must not be interpreted as physical P/E-core topology.',
++        'Smoke elapsed times are not benchmark results or speedup measurements.',
++        'No independent optimized CPU/pthread/GROUPS benchmark exists in this checkout.',
++        'No hardware perf counters exposed for cycles/instructions.',
++        'Workspace disk is almost full; pre-estimate memory and storage before large jobs.'
++    ]
++}
++(OUT / 'environment.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
++print('REPORT=' + str(OUT), flush=True)
+--- /dev/null
++++ b/benchmarks/collect_mpi_results.py
+@@ -0,0 +1,221 @@
++"""Collect append-only raw data and summarize actual measurements only."""
++import argparse
++import csv
++import json
++from pathlib import Path
++import statistics
++import sys
++
++from run_mpi_benchmark import ROOT, ingest
++
++METRICS = ['total_ms', 'compute_ms', 'scatter_ms', 'gather_ms', 'packing_ms',
++           'input_generation_ms', 'output_reordering_ms', 'broadcast_ms', 'calibration_ms',
++           'wait_ms', 'scheduling_ms', 'throughput', 'geps', 'communication_ratio',
++           'load_balance_efficiency', 'load_imbalance', 'peak_rank_rss_mib',
++           'sum_rank_peak_rss_mib', 'sampled_sum_current_rss_mib', 'sampled_sum_pss_mib',
++           'explicit_allocated_bytes', 'dispatch_count', 'logical_payload_bytes',
++           'initial_broadcast_ms', 'oracle_ms', 'mpi_initialization_ms']
++CONFIG = ['config_id', 'experiment', 'circuit', 'implementation', 'gate_count', 'node_count',
++          'pi_count', 'po_count', 'depth', 'max_level_width', 'pattern_count', 'mpi_ranks',
++          'threads_per_rank', 'total_workers', 'active_compute_workers', 'node_count_allocated',
++          'simd', 'groups', 'tile_words', 'mpi_schedule', 'mpi_chunk', 'thread_schedule',
++          'thread_chunk', 'communication_method', 'input_distribution', 'layout',
++          'buffer_recycling', 'metadata_reuse', 'warmup', 'seed']
++
++
++def read(path):
++    with path.open(newline='') as stream:
++        return list(csv.DictReader(stream))
++
++
++def write(path, rows):
++    if not rows:
++        rows = [{'status': 'Pending', 'reason': 'No measurements for this experiment in this run'}]
++    fields = list(dict.fromkeys(key for row in rows for key in row))
++    with path.open('w', newline='') as stream:
++        writer = csv.DictWriter(stream, fieldnames=fields)
++        writer.writeheader()
++        writer.writerows(rows)
++
++
++def summarize(rows):
++    grouped = {}
++    for row in rows:
++        grouped.setdefault(row['config_id'], []).append(row)
++    results = []
++    for config, samples in grouped.items():
++        result = {key: samples[0][key] for key in CONFIG}
++        result['samples'] = len(samples)
++        result['correctness'] = 'PASS' if all(row['correctness']=='PASS' for row in samples) else 'FAIL'
++        for metric in METRICS:
++            values = [float(row[metric]) for row in samples]
++            result[metric] = statistics.median(values)
++            if metric == 'total_ms':
++                result['total_mean_ms'] = statistics.mean(values)
++                result['total_stdev_ms'] = statistics.stdev(values) if len(values)>1 else 0
++                result['total_min_ms'] = min(values)
++                result['total_max_ms'] = max(values)
++                ordered = sorted(values)
++                result['total_q25_ms'] = ordered[(len(values)-1)//4]
++                result['total_q75_ms'] = ordered[3*(len(values)-1)//4]
++        results.append(result)
++    return results
++
++
++def table(rows, columns):
++    out = '| '+' | '.join(label for _, label in columns)+' |\n'
++    out += '|'+ '|'.join('---' for _ in columns)+'|\n'
++    for row in rows:
++        values = []
++        for key, _ in columns:
++            value = row[key]
++            if isinstance(value, float):
++                value = f'{value:.4f}'
++            values.append(str(value))
++        out += '| '+' | '.join(values)+' |\n'
++    return out
++
++
++def report(run_id, summary, dest):
++    cluster=any(row['experiment'].startswith('cluster_') for row in summary)
++    fixed = [row for row in summary if row['experiment']=='fixed_resources']
++    for row in fixed:
++        row['circuit_name'] = Path(row['circuit']).stem
++        row['config'] = f"{row['implementation']} {row['mpi_ranks']}×{row['threads_per_rank']}"
++    columns = [('circuit_name','Circuit'), ('config','Configuration'), ('total_ms','Total median (ms)'),
++               ('compute_ms','Compute max-rank median (ms)'), ('communication_ratio','Critical-rank MPI API ratio'),
++               ('peak_rank_rss_mib','Max rank RSS (MiB)'), ('sum_rank_peak_rss_mib','Sum rank peak RSS (MiB)')]
++    text = f'# {"叢集" if cluster else "單節點"} MPI Benchmark Report — {run_id}\n\n'
++    text += ('所有數值均來自實際執行。時間單位為 ms，記憶體為 MiB。每個設定預設 3 warmups、10 measured repeats；以下採 median，完整 samples／離散程度見 CSV。\n\n'
++             '執行環境為單台 WSL、i5-13500H。固定資源組使用相同 8 個 logical CPUs，選擇每個 WSL 暴露 virtual core 的一個 logical CPU；不能解讀為實體 P／E cores 或多節點結果。\n\n')
++    if cluster:
++        text=text[:text.index('執行環境為單台 WSL')]+('本批由實際叢集執行；hostname、CPU model、node count、affinity、SLURM allocation 與 repeats 以 raw CSV／JSONL 為準。不同硬體批次不可合併解讀。\n\n')
++    text += '## 固定資源實測\n\n'
++    if fixed:
++        text += table(sorted(fixed, key=lambda row:(row['circuit_name'],int(row['total_workers']),row['config'])), columns)
++    else:
++        text += '本次沒有 fixed_resources 資料。\n'
++    text += '\n## 以相同資源回答比較問題\n\n'
++    for circuit in sorted(set(row['circuit'] for row in fixed)):
++        group = [row for row in fixed if row['circuit']==circuit]
++        eight = [row for row in group if int(row['total_workers'])==8]
++        pthread = next((row for row in eight if row['implementation']=='pthread'), None)
++        mpi = next((row for row in eight if row['implementation']=='mpi'), None)
++        hybrids = [row for row in eight if row['implementation']=='hybrid']
++        if not (pthread and mpi and hybrids):
++            continue
++        hybrid = min(hybrids, key=lambda row:row['total_ms'])
++        best = min(eight, key=lambda row:row['total_ms'])
++        text += (f"- **{Path(circuit).stem}**：pthread 1×8 = {pthread['total_ms']:.4f} ms；MPI 8×1 = {mpi['total_ms']:.4f} ms；"
++                 f"最佳 Hybrid {hybrid['mpi_ranks']}×{hybrid['threads_per_rank']} = {hybrid['total_ms']:.4f} ms。"
++                 f"pthread/MPI 時間比 = {pthread['total_ms']/mpi['total_ms']:.3f}；MPI/Hybrid 時間比 = {mpi['total_ms']/hybrid['total_ms']:.3f}。"
++                 f"該組最低 median 為 {best['config']}。\n")
++    text += ('\n比值 >1 表示分母版本較快；這是本機本批資料的觀察，不是跨機器保證。最佳設定是在有限候選設定中挑選，未宣稱統計顯著或普遍最優。\n\n'
++             '## 時間與正確性定義\n\n'
++             '- `total_ms`：barrier 後開始，到該次輸入生成／分配、計算、收集與尾端遮罩完成；使用所有 ranks 的最大完整 elapsed time。包含各輪必要配置，不含 MPI_Init、parse、初始化 broadcast、校正、scalar oracle、warmup 與結果寫檔。\n'
++             '- setup 各項獨立記錄；launcher_wall_s 是整個 invocation（含啟動、oracle 與所有 repeats）的外部時間，存在 manifest，不能除以 repeats 當作 request latency。\n'
++             '- 獨立 scalar oracle 對所有 words／outputs 做完整比對；各 measured repeat 都比對。固定 seed 與 global word identity 使不同 rank counts、layout、distributed generation 的輸入完全相同。\n'
++             '- communication_ratio 是最慢 elapsed rank 的 MPI API time（含 wait／idle），不是純網路傳輸時間；dynamic master 的等待可能包含 workers 計算。不能把各階段各自的 max 相加當作 wall time。\n'
++             '- nonblocking 版本使用 Iscatterv／Igatherv 後立即 Wait，只比較 API 寫法；沒有實作 double-buffer overlap，也沒有宣稱重疊成功。\n\n'
++             '## 記憶體與工作分配\n\n'
++             '- Peak RSS 是每個 process 從啟動起的 high-water mark，包含 scalar oracle／校正／warmup；sum_rank_peak_rss 不是同時 peak，且 shared pages 可能重複計算。另有同步後採樣的 current RSS／PSS sum 與顯式配置 bytes。\n'
++             '- buffer recycling 關閉時釋放 thread-local vector，OS allocator 不一定立即歸還 RSS；不能單靠 RSS 推論 allocation 次數。\n'
++             '- dynamic／guided 使用 dedicated rank 0；4×2 實際只有 6 compute workers，8×1 只有 7。master 仍占保留資源；因此不能將它們和 static 8 workers 的差異全部歸因於 scheduler。\n'
++             '- weighted 使用不同 seed 的獨立 calibration data，先 warmup 再測 5 次；calibration_ms 另記，並未用測試最佳時間當權重。hardware 權重在本機同型配置固定為 1,1,1,1，這是明示的 equal-capacity 假設。\n'
++             '- 所有 rank 的 hostname、CPU model、CPU affinity 與 thread stats 均保留於 raw CSV／JSONL。\n\n')
++    text += '## Scheduling、GROUPS 與 Communication 結果\n\n'
++    selected = [row for row in summary if row['experiment'] in ('hierarchical_scheduling','groups','communication')]
++    for row in selected:
++        row['label'] = f"{row['experiment']}: {row['mpi_schedule']}/{row['thread_schedule']} G{row['groups']} {row['layout']} {row['input_distribution']} {row['communication_method']}"
++    if selected:
++        text += table(selected, [('label','Configuration'),('total_ms','Median total (ms)'),('load_balance_efficiency','LBE'),('calibration_ms','Calibration (ms)')])
++    text += ('\nCalibration 成本需依實際重用次數攤提；本表的 request time 不包含它。Distributed generation 只適用於可重建 random inputs，不能當成一般外部輸入傳送的等價替代。\n\n'
++             '## 尚未執行／不適用\n\n'
++             '- 真正多節點 Strong／Weak Scaling、big／little／mixed、跨網路 transport、SLURM plugin／binding 相容性：本機沒有叢集 allocation。\n'
++             '- 多 NUMA domain／remote memory：本機只有一個 domain。\n'
++             '- MPI derived datatype、double buffering、computing master、throughput-aware adaptive chunk：本次未實作／未測；guided chunk 已實作。\n'
++             '- MPI + OpenMP：原專案沒有獨立 OpenMP simulator，本次採 pthread。\n'
++             '- 真實 NIC traffic 與硬體 cache counters：沒有量測來源；logical payload 不能解讀為實際 network traffic。\n\n'
++             '多節點可用 scripts/mpi_scalability.sbatch 與 scripts/mpi_multi_node.sh，必須先在目標叢集編譯及確認 partition／MPI plugin。\n')
++    if cluster:
++        text=text.replace('- 真正多節點 Strong／Weak Scaling、big／little／mixed、跨網路 transport、SLURM plugin／binding 相容性：本機沒有叢集 allocation。',
++                          '- 本批實際執行的節點與 scaling 組合以 CSV 為準；big／little／mixed 與 transport intensity 未必有獨立對照實驗，不能僅由 hostname 或 partition 推論。')
++    (dest/'MPI_BENCHMARK_REPORT.md').write_text(text, encoding='utf-8')
++    docs = ROOT/'docs'
++    (docs/'MPI_BENCHMARK_REPORT.md').write_text(text+f'\n原始資料：[timing.csv](../results/mpi/raw/{run_id}/timing.csv)；完整圖表：[figures](../results/mpi/figures/{run_id}/)。\n', encoding='utf-8')
++
++
++def main():
++    parser = argparse.ArgumentParser()
++    parser.add_argument('--run-id', required=True)
++    parser.add_argument('--import-logs', action='store_true')
++    args = parser.parse_args()
++    raw = ROOT/'results/mpi/raw'/args.run_id
++    logs = ROOT/'results/mpi/logs'/args.run_id
++    raw.mkdir(parents=True, exist_ok=True)
++    if args.import_logs:
++        known = set(row['run_id'] for row in read(raw/'timing.csv')) if (raw/'timing.csv').exists() else set()
++        for i, path in enumerate(sorted(logs.glob('*.jsonl'))):
++            records = [json.loads(line) for line in path.read_text().splitlines()]
++            if not records or records[0]['run_id'] in known:
++                continue
++            experiment = 'cluster_'+('weak' if '-weak-' in records[0]['run_id'] else 'strong' if '-strong-' in records[0]['run_id'] else records[0]['mpi_schedule'])
++            ingest(records, raw, experiment, f'{i:03d}')
++    rows = read(raw/'timing.csv')
++    results = summarize(rows)
++    # v1 raw data recorded configured compute slots under active_compute_workers.
++    # Preserve raw CSV/JSONL, derive actual busy threads from recorded tile counts.
++    worker_rows = read(raw/'thread_stats.csv')
++    busy = {}
++    for worker in worker_rows:
++        key = (worker['config_id'], worker['repeat_id'])
++        busy[key] = busy.get(key, 0) + (int(worker['tiles']) > 0)
++    for row in results:
++        row['configured_compute_workers'] = ((int(row['mpi_ranks'])-1) if row['mpi_schedule'] in ('dynamic','guided') else int(row['mpi_ranks']))*int(row['threads_per_rank'])
++        row['actual_busy_threads_median'] = statistics.median(value for (config, _), value in busy.items() if config==row['config_id'])
++        row['active_compute_workers'] = row['actual_busy_threads_median']
++    manifest = json.loads((logs/'manifest.json').read_text()) if (logs/'manifest.json').exists() else {}
++    variants = {item['config_id']: item['job'].get('variant','') for item in manifest.get('completed',[])}
++    for row in results:
++        row['variant'] = variants.get(row['config_id'],'')
++    fixed = [row for row in results if row['experiment']=='fixed_resources']
++    for row in results:
++        baseline = next((other for other in fixed if other['circuit']==row['circuit'] and
++                         other['pattern_count']==row['pattern_count'] and other['implementation']=='cpu-single'), None)
++        row['speedup_vs_cpu_single'] = baseline['total_ms']/row['total_ms'] if baseline else ''
++        row['parallel_efficiency_vs_cpu_single'] = row['speedup_vs_cpu_single']/int(row['total_workers']) if baseline else ''
++    for experiment in ('strong_scaling_single_node', 'weak_scaling_single_node', 'cluster_strong', 'cluster_weak'):
++        selected = [row for row in results if row['experiment']==experiment]
++        for row in selected:
++            candidates = [other for other in selected if other['circuit']==row['circuit'] and other['threads_per_rank']==row['threads_per_rank']]
++            baseline = min(candidates, key=lambda other:int(other['mpi_ranks']))
++            row['scaling_speedup'] = baseline['total_ms']/row['total_ms']
++            resource_factor = int(row['mpi_ranks'])/int(baseline['mpi_ranks'])
++            row['scaling_efficiency'] = row['scaling_speedup'] if 'weak' in experiment else row['scaling_speedup']/resource_factor
++    dest = ROOT/'results/mpi/summary'/args.run_id
++    dest.mkdir(parents=True, exist_ok=True)
++    write(dest/'mpi_summary.csv',results)
++    categories = {
++        'hybrid_summary': lambda r:r['experiment']=='fixed_resources',
++        'strong_scaling': lambda r:r['experiment'] in ('strong_scaling_single_node','cluster_strong'),
++        'weak_scaling': lambda r:r['experiment'] in ('weak_scaling_single_node','cluster_weak'),
++        'scheduling_summary': lambda r:r['experiment'] in ('hierarchical_scheduling','mpi_chunk','two_level_chunks'),
++        'communication_summary': lambda r:r['experiment'] in ('communication','reuse'),
++        'memory_summary': lambda r:r['experiment'] in ('memory_tiling','reuse','fixed_resources'),
++        'heterogeneous_summary': lambda r:False,
++        'ablation_summary': lambda r:r['experiment']=='ablation',
++    }
++    for name, predicate in categories.items():
++        write(dest/(name+'.csv'),[row for row in results if predicate(row)])
++    best = []
++    for circuit in sorted(set(row['circuit'] for row in fixed)):
++        eligible = [row for row in fixed if row['circuit']==circuit and int(row['total_workers'])==8]
++        if eligible:
++            best.append(min(eligible,key=lambda row:row['total_ms']))
++    write(dest/'best_config.csv',best)
++    report(args.run_id,results,dest)
++    print(f'Summarized {len(rows)} measured repeats across {len(results)} configurations: {dest}')
++
++
++if __name__ == '__main__':
++    main()
+--- /dev/null
++++ b/benchmarks/document_mpi_changes.py
+@@ -0,0 +1,100 @@
++"""Reconstruct implementation diffs from archived experiment sources, not guesses.
++
++Only three files were snapshotted during each measured batch. Diffs for other
++new files describe their current addition relative to HEAD, not an exact date.
++This tool never rewrites benchmark raw CSV/JSONL or their source snapshots.
++"""
++import csv
++import datetime
++import difflib
++import hashlib
++import json
++from pathlib import Path
++import subprocess
++
++ROOT = Path(__file__).resolve().parents[1]
++V1 = 'single-node-20261208-v1'
++V2 = 'single-node-20261208-tile8'
++SOURCES = ('include/mpi/cpu_backend.hpp', 'src/mpi/mpi_main.cpp',
++           'benchmarks/run_mpi_benchmark.py')
++
++
++def digest(data):
++    return hashlib.sha256(data).hexdigest()
++
++
++def snapshot(batch, source):
++    return ROOT/'results/mpi/logs'/batch/'source_snapshot'/Path(source).name
++
++
++def diff(old, new, before, after):
++    return ''.join(difflib.unified_diff(old.splitlines(keepends=True),
++        new.splitlines(keepends=True), fromfile=before, tofile=after))
++
++
++def main():
++    destination = ROOT/'results/mpi/changes'
++    destination.mkdir(parents=True, exist_ok=True)
++    reference = json.loads((ROOT/'results/mpi/logs'/V1/'manifest.json').read_text())['git_commit']
++    tracked = set(subprocess.check_output(['git', 'ls-tree', '-r', '--name-only', reference],
++                                          cwd=ROOT, text=True).splitlines())
++    phases = {'initial_cpu_mpi.patch': '', 'tile8_followup.patch': '',
++              'post_measurement_fixes.patch': ''}
++    verification = []
++    for source in SOURCES:
++        old = snapshot(V1, source).read_bytes()
++        followup = snapshot(V2, source).read_bytes()
++        current = (ROOT/source).read_bytes()
++        for batch, data in ((V1, old), (V2, followup)):
++            manifest = json.loads((ROOT/'results/mpi/logs'/batch/'manifest.json').read_text())
++            assert digest(data) == manifest['source_sha256'][source], (batch, source)
++        # These three paths did not exist in the original checkout.
++        assert source not in tracked, 'Revisit initial diff if the changes have been committed'
++        phases['initial_cpu_mpi.patch'] += diff('', old.decode(), '/dev/null', 'b/'+source)
++        phases['tile8_followup.patch'] += diff(old.decode(), followup.decode(), 'v1/'+source, 'tile8/'+source)
++        phases['post_measurement_fixes.patch'] += diff(followup.decode(), current.decode(), 'tile8/'+source, 'current/'+source)
++        verification.append({'path': source, 'v1_sha256': digest(old),
++                             'tile8_sha256': digest(followup), 'current_sha256': digest(current),
++                             'v1_equals_tile8': old == followup})
++    for name, content in phases.items():
++        (destination/name).write_text(content, encoding='utf-8')
++    tracked_changes = subprocess.check_output(['git','diff','--no-ext-diff',reference,'--',
++                                               '.gitignore','depends.sh'],cwd=ROOT,text=True)
++    (destination/'existing_tracked_changes.patch').write_text(tracked_changes,encoding='utf-8')
++
++    # Inventory includes auxiliary code/scripts/docs, with no invented snapshots.
++    paths = set()
++    for pattern in ('include/mpi/*', 'src/mpi/*', 'benchmarks/*.py', 'benchmarks/*.cpp',
++                    'scripts/*mpi*', 'docs/MPI_*.md'):
++        paths.update(path for path in ROOT.glob(pattern) if path.is_file())
++    paths.update(ROOT/path for path in ('.gitignore', 'depends.sh', 'docs/CPU_OPTIMIZATION.md',
++                                      'docs/BENCHMARK_REPORT.md', 'docs/REPRODUCIBILITY.md'))
++    inventory = []
++    auxiliary = ''
++    for path in sorted(paths):
++        relative = path.relative_to(ROOT).as_posix()
++        text = path.read_text(encoding='utf-8')
++        inventory.append({'path': relative,
++                          'change_vs_original_HEAD': 'existing file' if relative in tracked else 'new file',
++                          'measured_batch_snapshots_available': relative in SOURCES,
++                          'current_sha256': digest(path.read_bytes())})
++        if relative not in tracked and relative not in SOURCES:
++            auxiliary += diff('', text, '/dev/null', 'b/'+relative)
++    (destination/'auxiliary_additions.patch').write_text(auxiliary, encoding='utf-8')
++    with (destination/'file_inventory.csv').open('w', newline='') as stream:
++        writer = csv.DictWriter(stream, fieldnames=list(inventory[0]))
++        writer.writeheader(); writer.writerows(inventory)
++    manifest = {'generated_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
++                'reference_git_commit': reference,
++                'snapshot_verification': verification,
++                'artifacts': {name: digest((destination/name).read_bytes()) for name in
++                              (*phases,'auxiliary_additions.patch','existing_tracked_changes.patch','file_inventory.csv')},
++                'scope_note': 'Three recorded source files have exact v1/tile8 snapshots. Auxiliary files have current-addition diffs only; no exact intermediate revision is claimed. Raw benchmark results are unchanged.'}
++    (destination/'change_manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
++    print('Verified archived hashes; wrote initial/follow-up/post-measurement diffs and file inventory.')
++    for row in verification:
++        print(row['path'], 'v1 == tile8:', row['v1_equals_tile8'])
++
++
++if __name__ == '__main__':
++    main()
+--- /dev/null
++++ b/benchmarks/mpi_environment_probe.cpp
+@@ -0,0 +1,116 @@
++// Environment smoke test only; this is not an AIG performance benchmark.
++#include <mpi.h>
++#include <pthread.h>
++#include <sched.h>
++#include <sys/resource.h>
++#include <unistd.h>
++#include <algorithm>
++#include <cstdint>
++#include <iostream>
++#include <immintrin.h>
++#include <vector>
++
++__attribute__((target("avx2"))) static bool check_avx2() {
++    alignas(32) uint64_t a[4] = {0, 1, UINT64_MAX, UINT64_C(0x12345678)};
++    alignas(32) uint64_t b[4] = {1, 0, 42, UINT64_C(0x87654321)};
++    alignas(32) uint64_t result[4];
++    auto av = _mm256_load_si256(reinterpret_cast<const __m256i*>(a));
++    auto bv = _mm256_load_si256(reinterpret_cast<const __m256i*>(b));
++    _mm256_store_si256(reinterpret_cast<__m256i*>(result), _mm256_andnot_si256(bv, av));
++    for (int i = 0; i < 4; ++i)
++        if (result[i] != (a[i] & ~b[i])) return false;
++    return true;
++}
++
++struct Work {
++    std::vector<uint64_t> a, b, output;
++};
++static void* compute(void* argument) {
++    auto& work = *static_cast<Work*>(argument);
++    for (size_t i = 0; i < work.a.size(); ++i)
++        work.output[i] = work.a[i] & ~work.b[i];
++    return nullptr;
++}
++int main(int argc, char** argv) {
++    int provided = 0;
++    MPI_Init_thread(&argc, &argv, MPI_THREAD_FUNNELED, &provided);
++    int rank, size;
++    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
++    MPI_Comm_size(MPI_COMM_WORLD, &size);
++    int valid = provided >= MPI_THREAD_FUNNELED;
++    const bool avx2 = __builtin_cpu_supports("avx2") && check_avx2();
++    valid &= avx2;
++    // Two words for 65 actual patterns: exercises tail masking and zero work
++    // when four ranks are launched. Partition avoids nWords * rank overflow.
++    const int words = 2;
++    std::vector<int> counts(size), offsets(size);
++    for (int r = 0; r < size; ++r) {
++        counts[r] = words / size + (r < words % size);
++        offsets[r] = r ? offsets[r - 1] + counts[r - 1] : 0;
++    }
++    std::vector<uint64_t> a{UINT64_C(0xf00ff00ff00ff00f), 1};
++    std::vector<uint64_t> b{UINT64_C(0x0123456789abcdef), 0};
++    Work work;
++    work.a.resize(counts[rank]);
++    work.b.resize(counts[rank]);
++    work.output.resize(counts[rank]);
++    int patterns = rank == 0 ? 65 : 0;
++    MPI_Bcast(&patterns, 1, MPI_INT, 0, MPI_COMM_WORLD);
++    valid &= patterns == 65;
++    MPI_Barrier(MPI_COMM_WORLD);
++    double start = MPI_Wtime();
++    MPI_Scatterv(a.data(), counts.data(), offsets.data(), MPI_UINT64_T,
++                 work.a.data(), counts[rank], MPI_UINT64_T, 0, MPI_COMM_WORLD);
++    MPI_Scatterv(b.data(), counts.data(), offsets.data(), MPI_UINT64_T,
++                 work.b.data(), counts[rank], MPI_UINT64_T, 0, MPI_COMM_WORLD);
++    pthread_t thread;
++    const int created = pthread_create(&thread, nullptr, compute, &work);
++    if (created) MPI_Abort(MPI_COMM_WORLD, created);
++    pthread_join(thread, nullptr);
++    std::vector<uint64_t> output(words);
++    MPI_Gatherv(work.output.data(), counts[rank], MPI_UINT64_T,
++                output.data(), counts.data(), offsets.data(), MPI_UINT64_T,
++                0, MPI_COMM_WORLD);
++    double elapsed = MPI_Wtime() - start, maximum = 0;
++    MPI_Reduce(&elapsed, &maximum, 1, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
++    if (!rank) {
++        output.back() &= 1;
++        // Independent one-pattern-at-a-time scalar oracle, all 65 patterns.
++        for (int p = 0; p < patterns; ++p) {
++            int expected = ((a[p / 64] >> (p % 64)) & 1)
++                         & !((b[p / 64] >> (p % 64)) & 1);
++            valid &= int((output[p / 64] >> (p % 64)) & 1) == expected;
++        }
++    }
++    int all_valid = 0;
++    MPI_Allreduce(&valid, &all_valid, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
++    char host[MPI_MAX_PROCESSOR_NAME];
++    int host_length;
++    MPI_Get_processor_name(host, &host_length);
++    cpu_set_t affinity;
++    CPU_ZERO(&affinity);
++    sched_getaffinity(0, sizeof affinity, &affinity);
++    struct rusage usage;
++    getrusage(RUSAGE_SELF, &usage);
++    // Print in rank order, outside the timed region.
++    for (int r = 0; r < size; ++r) {
++        MPI_Barrier(MPI_COMM_WORLD);
++        if (r == rank) {
++            std::cout << "rank=" << rank << " host=" << host
++                      << " words=" << counts[rank]
++                      << " thread_support=" << provided
++                      << " avx2=" << (avx2 ? "PASS" : "FAIL")
++                      << " peak_rss_kib=" << usage.ru_maxrss << " affinity=";
++            for (int c = 0; c < CPU_SETSIZE; ++c)
++                if (CPU_ISSET(c, &affinity)) std::cout << c << ':';
++            std::cout << std::endl;
++        }
++    }
++    if (!rank)
++        std::cout << "MPI_PTHREAD_COLLECTIVES_65_PATTERNS="
++                  << (all_valid ? "PASS" : "FAIL")
++                  << " ranks=" << size << " elapsed_max_ms=" << maximum * 1000
++                  << std::endl;
++    MPI_Finalize();
++    return all_valid ? 0 : 1;
++}
+--- /dev/null
++++ b/benchmarks/plot_mpi_results.py
+@@ -0,0 +1,169 @@
++"""Publication-friendly static figures; unmeasured experiments are marked Pending."""
++import argparse
++import csv
++from pathlib import Path
++import numpy as np
++import matplotlib
++matplotlib.use('Agg')
++import matplotlib.pyplot as plt
++from run_mpi_benchmark import ROOT
++
++COLORS = ['#377eb8','#ff7f00','#4daf4a','#984ea3','#e41a1c','#a65628']
++plt.rcParams.update({'axes.prop_cycle':plt.cycler(color=COLORS), 'font.size':10,
++                     'axes.spines.top':False, 'axes.spines.right':False})
++
++
++def load(path):
++    with path.open(newline='') as stream:
++        return list(csv.DictReader(stream))
++
++
++def f(row, key):
++    return float(row[key])
++
++
++def main():
++    parser = argparse.ArgumentParser()
++    parser.add_argument('--run-id', required=True)
++    args = parser.parse_args()
++    summary = load(ROOT/'results/mpi/summary'/args.run_id/'mpi_summary.csv')
++    raw = load(ROOT/'results/mpi/raw'/args.run_id/'timing.csv')
++    ranks = load(ROOT/'results/mpi/raw'/args.run_id/'rank_stats.csv')
++    dest = ROOT/'results/mpi/figures'/args.run_id
++    dest.mkdir(parents=True, exist_ok=True)
++    index = []
++
++    def choose(experiment, circuit=None):
++        return [r for r in summary if r['experiment']==experiment and
++                (circuit is None or Path(r['circuit']).stem==circuit)]
++
++    def save(fig, number, name, status='Measured'):
++        surface='single WSL node' if not any(r['experiment'].startswith('cluster_') for r in summary) else 'cluster run; nodes/resources in CSV'
++        fig.text(.01,.005,f'{args.run_id} | {status} | {surface}; resources per label',fontsize=7,color='#555555')
++        fig.tight_layout(rect=(0,.035,1,1))
++        stem = f'{number:02d}_{name}'
++        fig.savefig(dest/(stem+'.png'),dpi=220)
++        fig.savefig(dest/(stem+'.svg'))
++        plt.close(fig)
++        index.append({'figure':stem,'status':status})
++
++    def pending(number,name,reason):
++        fig,ax=plt.subplots(figsize=(8,3))
++        ax.axis('off');ax.text(.5,.6,'Pending / Not applicable',ha='center',fontsize=18)
++        ax.text(.5,.3,reason,ha='center',wrap=True,fontsize=11)
++        save(fig,number,name,'Pending')
++
++    def bar(number,name,rows,key,label,labels,title):
++        if not rows:
++            return pending(number,name,'No measured data in this run.')
++        fig,ax=plt.subplots(figsize=(max(7,min(14,len(rows)*.8)),4.5))
++        x=np.arange(len(rows));y=[f(r,key) for r in rows]
++        errors=None
++        if key=='total_ms' and all('total_q25_ms' in r for r in rows):
++            errors=np.array([[f(r,key)-f(r,'total_q25_ms') for r in rows],
++                             [f(r,'total_q75_ms')-f(r,key) for r in rows]])
++        ax.bar(x,y,yerr=errors,capsize=3,color=[COLORS[i%len(COLORS)] for i in x])
++        ax.set_xticks(x,labels,rotation=30,ha='right');ax.set_ylabel(label);ax.set_title(title)
++        ax.grid(axis='y',alpha=.2)
++        save(fig,number,name)
++
++    fixed = [r for r in choose('fixed_resources','multiplier') if int(r['total_workers'])==8]
++    fixed.sort(key=lambda r:(r['implementation'],int(r['mpi_ranks'])))
++    labels=[f"{r['implementation']}\n{r['mpi_ranks']}r x {r['threads_per_rank']}t" for r in fixed]
++    bar(1,'execution_time',fixed,'total_ms','Median request time (ms)',labels,'Multiplier, 65,536 patterns, 8 allocated logical CPUs (IQR)')
++    bar(2,'max_rank_memory',fixed,'peak_rank_rss_mib','Process-lifetime peak RSS (MiB)',labels,'Maximum rank peak RSS; includes verification/setup')
++
++    def scaling(number,name,experiment,key,ylabel):
++        rows=choose(experiment)
++        if not rows and experiment=='strong_scaling_single_node':rows=choose('cluster_strong')
++        if not rows and experiment=='weak_scaling_single_node':rows=choose('cluster_weak')
++        if not rows:return pending(number,name,'No measured scaling data.')
++        fig,ax=plt.subplots(figsize=(7,4.5))
++        for circuit in sorted(set(r['circuit'] for r in rows)):
++            group=sorted([r for r in rows if r['circuit']==circuit],key=lambda r:int(r['mpi_ranks']))
++            ax.plot([int(r['mpi_ranks']) for r in group],[f(r,key) for r in group],'-o',label=Path(circuit).stem)
++        ax.set_xlabel('MPI ranks (fixed threads/rank; nodes in CSV)');ax.set_ylabel(ylabel)
++        ax.set_title(name.replace('_',' '));ax.grid(alpha=.2);ax.legend()
++        save(fig,number,name)
++    scaling(3,'strong_scaling','strong_scaling_single_node','scaling_speedup','Speedup vs MPI 1 rank')
++    scaling(4,'weak_scaling','weak_scaling_single_node','scaling_efficiency','Weak efficiency; 16,384 patterns/rank')
++    scaling(5,'parallel_efficiency','strong_scaling_single_node','scaling_efficiency','Strong efficiency (rank resource factor)')
++    scaling(6,'throughput','strong_scaling_single_node','throughput','Patterns / second')
++    if fixed:
++        fig,ax=plt.subplots(figsize=(8,4.5));x=np.arange(len(fixed))
++        ax.bar(x,[f(r,'compute_ms') for r in fixed],width=.4,label='Max-rank compute')
++        api=[(f(r,'scatter_ms')+f(r,'gather_ms')) for r in fixed]
++        ax.bar(x+.4,api,width=.4,label='Scatter max + gather max (diagnostic)')
++        ax.set_xticks(x+.2,labels,rotation=25,ha='right');ax.set_ylabel('Median stage time (ms)')
++        ax.set_title('Stage maxima are not additive wall-time components');ax.legend()
++        save(fig,7,'compute_and_communication')
++        fig,ax=plt.subplots(figsize=(9,4.5));width=.16
++        for i,(key,label) in enumerate([('input_generation_ms','Generate'),('packing_ms','Pack'),('scatter_ms','Scatter'),('gather_ms','Gather'),('output_reordering_ms','Reorder')]):
++            ax.bar(x+i*width,[f(r,key) for r in fixed],width=width,label=label)
++        ax.set_xticks(x+.32,labels,rotation=25,ha='right');ax.set_ylabel('Median phase-max time (ms)');ax.legend(ncol=3)
++        ax.set_title('Communication phase diagnostics, 8 allocated CPUs')
++        save(fig,8,'communication_breakdown')
++    else:
++        pending(7,'compute_and_communication','No fixed-resource measurements.');pending(8,'communication_breakdown','No fixed-resource measurements.')
++    cross=choose('pattern_crossover','adder')
++    for number,name,speedup in [(9,'time_vs_patterns',False),(10,'performance_crossover',True)]:
++        if not cross:
++            pending(number,name,'No pattern crossover measurements.');continue
++        fig,ax=plt.subplots(figsize=(8,4.5))
++        baseline={r['pattern_count']:f(r,'total_ms') for r in cross if r['implementation']=='cpu-single'}
++        for kind in ('cpu-single','pthread','mpi','hybrid'):
++            group=sorted([r for r in cross if r['implementation']==kind],key=lambda r:int(r['pattern_count']))
++            if not group:continue
++            values=[baseline[r['pattern_count']]/f(r,'total_ms') if speedup else f(r,'total_ms') for r in group]
++            ax.plot([int(r['pattern_count']) for r in group],values,'-o',label=kind+(' (1 CPU)' if kind=='cpu-single' else ' (8 CPUs)'))
++        ax.set_xscale('log',base=2)
++        if not speedup:ax.set_yscale('log')
++        else:ax.axhline(1,color='grey',linestyle='--')
++        ax.set_xlabel('Patterns (adder)');ax.set_ylabel('Speedup vs 1 CPU' if speedup else 'Median request time (ms)')
++        ax.legend();ax.grid(alpha=.2);save(fig,number,name)
++    hybrid=[r for r in fixed if r['implementation']!='pthread']
++
++    def heatmap(number,name,rows,xkey,ykey,title):
++        if not rows:return pending(number,name,'No measured heatmap configurations.')
++        xs=sorted(set(r[xkey] for r in rows),key=lambda x:float(x) if str(x).replace('.','').isdigit() else str(x))
++        ys=sorted(set(r[ykey] for r in rows),key=lambda x:float(x) if str(x).replace('.','').isdigit() else str(x))
++        matrix=np.full((len(ys),len(xs)),np.nan)
++        for r in rows:matrix[ys.index(r[ykey]),xs.index(r[xkey])]=f(r,'total_ms')
++        fig,ax=plt.subplots(figsize=(7,4.5));image=ax.imshow(np.ma.masked_invalid(matrix),aspect='auto',cmap='viridis')
++        for y in range(len(ys)):
++            for x in range(len(xs)):
++                if np.isfinite(matrix[y,x]):ax.text(x,y,f'{matrix[y,x]:.3f}',ha='center',va='center',color='white')
++        ax.set_xticks(range(len(xs)),xs);ax.set_yticks(range(len(ys)),ys)
++        ax.set_xlabel(xkey);ax.set_ylabel(ykey);ax.set_title(title);fig.colorbar(image,ax=ax,label='Median request time (ms)')
++        save(fig,number,name)
++    heatmap(11,'ranks_threads_heatmap',hybrid,'mpi_ranks','threads_per_rank','8 CPUs only; unmeasured cells are blank')
++    schedule=choose('hierarchical_scheduling')
++    representative=next((r for r in schedule if r['mpi_schedule']=='dynamic' and r['thread_schedule']=='dynamic'),None)
++    rank_sample=[]
++    if representative:
++        rank_sample=[r for r in ranks if r['config_id']==representative['config_id'] and r['repeat_id']=='0']
++    ranklabels=[f"rank {r['rank']}" for r in rank_sample]
++    for number,name,key,label in [(12,'rank_workload','assigned_words','Assigned packed words'),(13,'rank_compute','compute_ms','Rank compute time (ms)'),(14,'rank_peak_rss','peak_rss_mib','Process-lifetime peak RSS (MiB)')]:
++        bar(number,name,rank_sample,key,label,ranklabels,'Dynamic 4r x 2t; rank 0 dedicated master; repeat 0')
++    bar(15,'aggregate_memory',fixed,'sum_rank_peak_rss_mib','Sum of process-lifetime rank peaks (MiB)',labels,'Not a simultaneous job-memory peak; shared pages may repeat')
++    schedlabels=[r['mpi_schedule']+'/'+r['thread_schedule'] for r in schedule]
++    bar(16,'scheduling',schedule,'total_ms','Median request time (ms)',schedlabels,'4r x 2t: static=8 compute workers; dynamic=6 + master')
++    pending(17,'heterogeneous_nodes','No big/little/mixed cluster allocation; same-host ranks are not nodes.')
++    chunks=sorted(choose('mpi_chunk'),key=lambda r:int(r['mpi_chunk']))
++    bar(18,'dynamic_chunk_sensitivity',chunks,'total_ms','Median request time (ms)',[r['mpi_chunk'] for r in chunks],'MPI chunk size (tiles), 8 ranks, 7 compute workers + master')
++    bar(19,'load_balance',schedule,'load_balance_efficiency','LBE (nonzero-work compute ranks)',schedlabels,'Compute-time balance; not an isolated scheduling speedup')
++    bar(20,'mpi_wait',schedule,'wait_ms','Max-rank MPI wait API time (ms)',schedlabels,'Wait includes blocking for workers; not CPU idle profiling')
++    heatmap(21,'hierarchical_scheduling',schedule,'mpi_schedule','thread_schedule','4r x 2t; dedicated master reduces compute workers')
++    heatmap(22,'two_level_chunks',choose('two_level_chunks'),'mpi_chunk','thread_chunk','Dynamic 4r x 2t; median time (ms)')
++    comm=choose('communication')
++    bar(23,'communication_variants',comm,'total_ms','Median request time (ms)',[r['layout']+'\n'+r['input_distribution']+'\n'+r['communication_method'] for r in comm],'Same inputs/kernel; nonblocking waits immediately')
++    pending(24,'communication_overlap','Double buffering/progress/overlap not implemented or measured.')
++    ablation=choose('ablation')
++    bar(25,'ablation',ablation,'total_ms','Median request time (ms)',[r['variant']+f"\n{r['total_workers']} CPUs" for r in ablation],'Resource-changing ablations are labelled; no single-factor speedup claim')
++    with (dest/'figure_index.csv').open('w',newline='') as stream:
++        writer=csv.DictWriter(stream,fieldnames=['figure','status']);writer.writeheader();writer.writerows(index)
++    print(f'Generated {len(index)} PNG/SVG figure pairs: {dest}')
++
++
++if __name__=='__main__':
++    main()
+--- /dev/null
++++ b/benchmarks/test_mpi.py
+@@ -0,0 +1,107 @@
++"""Independent fixture oracle, partition edge cases and distributed correctness."""
++import argparse
++import json
++import os
++from pathlib import Path
++import subprocess
++import time
++
++ROOT = Path(__file__).resolve().parents[1]
++MASK = (1 << 64) - 1
++
++
++def mix(x):
++    x = (x + 0x9e3779b97f4a7c15) & MASK
++    x = ((x ^ (x >> 30)) * 0xbf58476d1ce4e5b9) & MASK
++    x = ((x ^ (x >> 27)) * 0x94d049bb133111eb) & MASK
++    return x ^ (x >> 31)
++
++
++def expected(patterns):
++    words = (patterns + 63) // 64
++    values = [[] for _ in range(7)]
++    for w in range(words):
++        a, b = [mix(42 ^ mix(p) ^ mix(w + 0x3141592653589793)) for p in range(2)]
++        outs = [a & b, ~(~a & b) & MASK, ~(a & b) & MASK, 0, MASK, a, ~a & MASK]
++        if w == words - 1 and patterns % 64:
++            outs = [x & ((1 << (patterns % 64)) - 1) for x in outs]
++        for p, x in enumerate(outs):
++            values[p].append(x)
++    result = 0
++    for k, x in enumerate(x for row in values for x in row):
++        result ^= mix(x ^ mix(k))
++    return result
++
++
++def fixture(path):
++    # g3=a&b; g4=~a&b; g5=1&~g3; all output polarity/constant cases.
++    outputs = [6, 9, 10, 0, 1, 2, 3]
++    gates = [(4, 2), (4, 3), (7, 1)]
++    data = bytearray(('aig 5 2 0 7 3\n' + ''.join(f'{x}\n' for x in outputs)).encode())
++    for i, (hi, lo) in enumerate(gates, 3):
++        for value in (2*i-hi, hi-lo):
++            while value >= 128:
++                data.append((value & 127) | 128)
++                value >>= 7
++            data.append(value)
++    path.write_bytes(data)
++
++
++def main():
++    parser = argparse.ArgumentParser()
++    parser.add_argument('--out', required=True)
++    args = parser.parse_args()
++    out = Path(args.out).resolve()
++    out.mkdir(parents=True, exist_ok=True)
++    circuit = out / 'edge_cases.aig'
++    fixture(circuit)
++    cases = []
++    for patterns in (1, 63, 64, 65, 129, 1089):
++        for schedule in ('static', 'weighted', 'hardware', 'dynamic', 'guided'):
++            cases.append((4, 1, patterns, schedule, 'centralized', 'rank-major', 'avx2', 4, 3, 'dynamic', 'blocking', 1))
++    for simd, groups in [('scalar', 1), ('packed', 1), ('avx2', 1), ('avx2', 2), ('avx2', 4), ('avx2', 8)]:
++        cases.append((2, 2, 1089, 'static', 'centralized', 'per-pi', simd, groups, 17, 'static', 'blocking', 0))
++    for schedule in ('static', 'weighted', 'dynamic', 'guided'):
++        cases.append((2, 2, 1089, schedule, 'distributed', 'rank-major', 'avx2', 4, 17, 'dynamic', 'blocking', 1))
++    for layout in ('per-pi', 'rank-major'):
++        cases.append((4, 1, 65, 'static', 'centralized', layout, 'avx2', 4, 1, 'dynamic', 'nonblocking', 1))
++    results = []
++    for index, (ranks, threads, patterns, schedule, distribution, layout, simd, groups, tile, thread_schedule, communication, reuse) in enumerate(cases):
++        destination = out / f'case_{index:03d}.jsonl'
++        cmd = ['mpirun', '--bind-to', 'none', '--nooversubscribe', '-np', str(ranks),
++               str(ROOT/'build/mpi/benchmark_mpi'), '--circuit', str(circuit),
++               '--patterns', str(patterns), '--threads', str(threads), '--mpi-schedule', schedule,
++               '--input-distribution', distribution, '--layout', layout, '--simd', simd,
++               '--groups', str(groups), '--tile-words', str(tile), '--thread-schedule', thread_schedule,
++               '--communication', communication, '--buffer-recycling', str(reuse),
++               '--metadata-reuse', str(reuse), '--weights', '1,2,3,4',
++               '--warmup', '0', '--repeat', '2', '--verify', '--json', str(destination)]
++        if schedule == 'hardware':
++            cmd[cmd.index('--weights')+1] = ','.join(str(i+1) for i in range(ranks))
++        start = time.monotonic()
++        result = subprocess.run(cmd, cwd=ROOT, text=True, stdout=subprocess.PIPE,
++                                stderr=subprocess.STDOUT, timeout=60)
++        (out/f'case_{index:03d}.log').write_text(result.stdout)
++        records = [json.loads(line) for line in destination.read_text().splitlines()] if destination.exists() else []
++        ok = result.returncode == 0 and len(records) == 2 and all(
++            row['correctness'] == 'PASS' and row['output_hash'] == expected(patterns) for row in records)
++        results.append({'case': index, 'patterns': patterns, 'ranks': ranks, 'threads': threads,
++                        'schedule': schedule, 'distribution': distribution, 'layout': layout,
++                        'simd': simd, 'groups': groups, 'tile_words': tile, 'reuse': reuse,
++                        'independent_python_oracle': 'PASS' if ok else 'FAIL',
++                        'seconds': time.monotonic()-start, 'command': cmd})
++        (out/'correctness.json').write_text(json.dumps(results, indent=2))
++        print(f'correctness {index+1}/{len(cases)}: {"PASS" if ok else "FAIL"}', flush=True)
++        if not ok:
++            raise RuntimeError(result.stdout or f'Output/hash mismatch in case {index}')
++    # CPU-only binary must produce the same independent-oracle hash too.
++    result = subprocess.run([str(ROOT/'build/mpi/benchmark_cpu'), '--circuit', str(circuit),
++        '--patterns', '1089', '--simd', 'avx2', '--threads', '4', '--warmup', '0',
++        '--repeat', '1', '--verify'], cwd=ROOT, text=True, capture_output=True, timeout=60)
++    if result.returncode or json.loads(result.stdout)['output_hash'] != expected(1089):
++        raise RuntimeError('CPU-only oracle mismatch: '+result.stderr)
++    print('CPU-only independent oracle: PASS', flush=True)
++
++
++if __name__ == '__main__':
++    main()
+--- /dev/null
++++ b/benchmarks/test_mpi_delivery.py
+@@ -0,0 +1,39 @@
++"""Regression checks for final telemetry/argument/resource validation changes."""
++import json
++from pathlib import Path
++import subprocess
++from run_mpi_benchmark import ROOT
++from test_mpi import fixture, expected
++
++out=ROOT/'results/mpi/validation/schema2'
++out.mkdir(parents=True,exist_ok=True)
++circuit=out/'edge_cases.aig'
++fixture(circuit)
++cases=[('static',65,'centralized','per-pi','nonblocking'),
++       ('weighted',65,'distributed','rank-major','blocking'),
++       ('dynamic',1089,'centralized','rank-major','blocking'),
++       ('guided',1089,'distributed','rank-major','blocking')]
++for i,(schedule,patterns,distribution,layout,communication) in enumerate(cases):
++    cmd=['mpirun','--bind-to','none','--nooversubscribe','-np','4',str(ROOT/'build/mpi/benchmark_mpi'),
++         '--circuit',str(circuit),'--patterns',str(patterns),'--threads','2','--tile-words','3',
++         '--mpi-schedule',schedule,'--input-distribution',distribution,'--layout',layout,
++         '--communication',communication,'--warmup','0','--repeat','1','--verify']
++    result=subprocess.run(cmd,cwd=ROOT,text=True,capture_output=True,timeout=60)
++    (out/f'{i}.log').write_text(result.stdout+result.stderr)
++    assert result.returncode==0,result.stderr
++    row=json.loads(result.stdout)
++    assert row['telemetry_schema']==2 and row['output_hash']==expected(patterns)
++    actual=sum(t['tiles']>0 for r in row['rank_stats'] for t in r['thread_stats'])
++    assert row['active_compute_workers']==actual
++    assert sum(r['assigned_patterns'] for r in row['rank_stats'])==patterns
++    assert row['estimated_node_bytes_rank0_host']>0
++    print(schedule,'schema2, full output oracle, actual workers, tail count: PASS')
++
++base=[str(ROOT/'build/mpi/benchmark_mpi'),'--circuit',str(circuit),'--warmup','0','--repeat','1']
++for label,extra in [('unsupported_combo',['--mpi-schedule','dynamic','--communication','nonblocking']),
++                    ('oversized_memory',['--patterns',str(1<<34)])]:
++    result=subprocess.run(['mpirun','--bind-to','none','-np','2',*base,*extra],cwd=ROOT,text=True,capture_output=True,timeout=60)
++    (out/(label+'.log')).write_text(result.stdout+result.stderr)
++    assert result.returncode!=0
++    assert ('blocking rank-major' in result.stderr if label=='unsupported_combo' else '1200 MiB' in result.stderr)
++    print(label,'rejected: PASS')
+--- /dev/null
++++ b/benchmarks/test_mpi_partition.cpp
+@@ -0,0 +1,29 @@
++#include "mpi/cpu_backend.hpp"
++#include <cassert>
++#include <iostream>
++using namespace aigbench;
++int main() {
++    size_t tested=0;
++    for(size_t words: {size_t(0),size_t(1),size_t(2),size_t(3),size_t(63),size_t(64),size_t(65),size_t(1025),size_t(4097)})
++        for(int ranks=1;ranks<=32;++ranks) {
++            auto equal=equal_partition(words,ranks);
++            assert(equal.front()==0 && equal.back()==words);
++            for(int r=0;r<ranks;++r) assert(equal[r]<=equal[r+1]);
++            for(size_t tile:{size_t(1),size_t(3),size_t(17),size_t(64)}) {
++                std::vector<double> weights(ranks);
++                for(int r=0;r<ranks;++r)weights[r]=1.0+(r%7)*0.37;
++                auto edges=weighted_partition(words,tile,weights);
++                assert(edges.front()==0 && edges.back()==words);
++                for(int r=0;r<ranks;++r){assert(edges[r]<=edges[r+1]);assert(edges[r]==words || edges[r]%tile==0);}
++                ++tested;
++            }
++        }
++    for(int ranks:{1,2,3,7,16,31}) {
++        size_t huge=std::numeric_limits<size_t>::max()-1;
++        auto edges=equal_partition(huge,ranks);
++        assert(edges.front()==0 && edges.back()==huge);
++        for(int r=0;r<ranks;++r)assert(edges[r]<=edges[r+1]);
++    }
++    assert((weighted_partition(10,3,{1,2,3})==std::vector<size_t>{0,3,6,10}));
++    std::cout << tested << " weighted partition cases and huge equal-partition cases: PASS\n";
++}
+--- /dev/null
++++ b/benchmarks/write_mpi_final_report.py
+@@ -0,0 +1,193 @@
++"""Link the initial controlled sweep and the follow-up tile-size experiment."""
++import argparse
++import csv
++from pathlib import Path
++import statistics
++from run_mpi_benchmark import ROOT
++from collect_mpi_results import table
++
++V1='single-node-20261208-v1'
++V2='single-node-20261208-tile8'
++
++
++def load(batch,filename='mpi_summary.csv'):
++    with (ROOT/'results/mpi/summary'/batch/filename).open() as stream:
++        rows=list(csv.DictReader(stream))
++    for row in rows:
++        for key in ('total_ms','compute_ms','scatter_ms','gather_ms','calibration_ms','communication_ratio',
++                    'peak_rank_rss_mib','sum_rank_peak_rss_mib','load_balance_efficiency','scaling_speedup'):
++            if row.get(key,'')!='':row[key]=float(row[key])
++    return rows
++
++
++def select(rows,**conditions):
++    return [row for row in rows if all(str(row[key])==str(value) for key,value in conditions.items())]
++
++
++def implementation_changes(batch):
++    if batch == V1:
++        return '''這批之前新增獨立 benchmark backend；不是修改 ABC 原有 `giaSimBase.c`。
++
++| 新增檔案 | 實際函式／修改 | 對照 CLI／量測 |
++|---|---|---|
++| `include/mpi/cpu_backend.hpp` | `read_circuit()` 重用 MiniAIG parser；新增 POD circuit、depth／width；`scalar()` 完整 oracle；`input_word()`／`generate()` 固定 global input identity；`mask_tail()` 清除無效 bits | 全部設定的 correctness 與 circuit statistics |
++| 同上 | `packed()` 64-bit bit packing；`avx<G>()` AVX2 + GROUPS=1/2/4/8；`select_kernel()` runtime ISA 檢查 | `--simd`、`--groups`；cpu_baselines／groups |
++| 同上 | `Pool::tile()` 每 worker 只配置當前 tile；`Pool::execute()` static 或 atomic queue；constructor／`entry()` 建立 persistent pthreads；recycling 分支重用 buffer | `--tile-words`、`--threads`、`--thread-schedule`、`--thread-chunk`、`--buffer-recycling` |
++| 同上 | `equal_partition()` 避免乘法 overflow；`weighted_partition()` 以完整 tiles 做 largest remainder | static／weighted／hardware 分配 |
++| `src/mpi/mpi_main.cpp` | `broadcast_circuit()` 傳 POD arrays；`static_round()` 分配 local words、重用 CPU pool、收集輸出；`rank_cpus()` 分配不重疊 CPUs | MPI-only／Hybrid、fixed_resources／scaling |
++| 同上 | `static_round()` rank-major pack/reorder；`per_pi_transfer()` 逐 PI／PO transfer，INT_MAX window fallback；distributed input generation；metadata／buffer reuse | `--layout`、`--input-distribution`、`--communication`、`--metadata-reuse` |
++| 同上 | `dynamic_round()` dedicated master、REQUEST/ASSIGN/RESULT/TERMINATE、ANY_SOURCE、inflight／seen tiles 驗證；guided chunk 縮小尾端工作 | `--mpi-schedule dynamic/guided`、`--mpi-chunk` |
++| 同上 | `main()` 獨立 calibration + Allgather 權重；完整 scalar verification；max-rank elapsed、RSS／PSS 與 rank 0 統一寫檔 | weighted／timing／memory／rank stats |
++| `scripts/build_mpi.sh` | CPU_ONLY 分支不連結 MPI；另一個 binary 用 mpicxx；兩者共用同一 local kernel | CPU baseline 與 MPI wrapper 可比較 |
++| `benchmarks/run_mpi_benchmark.py` | `cases()` 定義受控設定；`available_cpus()` 固定 cpuset；`main()` 隨機化順序、記錄 command/hash；`ingest()` 即時追加 CSV／Markdown | 123 組、每組 3 warmups + 10 repeats |
++
++實際 source 內容：[第一批新增 patch](../results/mpi/changes/initial_cpu_mpi.patch)；逐項函式與程式碼：[階段 A](MPI_IMPLEMENTATION_CHANGES.md#階段-a第一批實驗前新增的核心)。上述功能在同一 backend 內以選項切換，沒有假稱每項都各存一份獨立歷史 source。
++
++'''
++    return '''這批沒有重寫 CPU／MPI kernel。經 snapshot SHA256 比對，兩批的 `include/mpi/cpu_backend.hpp` 與 `src/mpi/mpi_main.cpp` 完全相同；在三個有保存 snapshot 的 benchmark 核心檔案中，實際 source 修改只在 `benchmarks/run_mpi_benchmark.py::main()`：
++
++1. 新增 `--tile-words` 選項（預設仍是 64），讓未明示 tile 的設定可使用該次指定值。
++2. `--experiment` 從單一名稱篩選改為逗號分隔的多組篩選。
++3. defaults 的 `tile_words` 從固定 64 改讀 `args.tile_words`。
++4. manifest 新增 `default_tile_words`，保存實際使用值。
++
++這批以 `--tile-words 8` 執行 82 組設定；不是永久將 Config／CLI 預設改成 8。`without_tiling` 等有明示 tile override 的設定仍採自己的值。
++
++```bash
++python3 benchmarks/run_mpi_benchmark.py \\
++  --run-id single-node-20261208-tile8 --tile-words 8 \\
++  --experiment fixed_resources,strong_scaling_single_node,pattern_crossover,hierarchical_scheduling,groups,ablation
++```
++
++真實變更：[tile8_followup.patch](../results/mpi/changes/tile8_followup.patch)；作用與限制：[階段 B](MPI_IMPLEMENTATION_CHANGES.md#階段-b第二批-tile8-真正改了什麼)。縮小 tile 使用的是第一批就已存在的 `Pool::tile()`，減少 intermediate working set；不是新 SIMD algorithm。
++
++'''
++
++
++def main():
++    parser=argparse.ArgumentParser()
++    parser.add_argument('--log-only',action='store_true',help='Update only the experiment log; preserve the final benchmark report')
++    args=parser.parse_args()
++    original=load(V1);tuned=load(V2)
++    fixed=select(tuned,experiment='fixed_resources')
++    comparisons=[]
++    for circuit in sorted(set(row['circuit'] for row in fixed)):
++        group=[row for row in fixed if row['circuit']==circuit and row['total_workers']=='8']
++        cpu=next(row for row in group if row['implementation']=='pthread')
++        mpi=next(row for row in group if row['implementation']=='mpi')
++        multi=min([row for row in group if row['implementation']=='hybrid' and int(row['mpi_ranks'])>1],key=lambda r:r['total_ms'])
++        wrapper=next(row for row in group if row['implementation']=='hybrid' and row['mpi_ranks']=='1')
++        comparisons.append({'circuit':Path(circuit).stem,'pthread_ms':cpu['total_ms'],'mpi_ms':mpi['total_ms'],
++                            'hybrid_config':f"{multi['mpi_ranks']}×{multi['threads_per_rank']}",'hybrid_ms':multi['total_ms'],
++                            'wrapper_ms':wrapper['total_ms'],'mpi_api_percent':mpi['communication_ratio']*100,
++                            'cpu_rss':cpu['sum_rank_peak_rss_mib'],'mpi_rss':mpi['sum_rank_peak_rss_mib'],
++                            'hybrid_rss':multi['sum_rank_peak_rss_mib']})
++    multiplier=next(row for row in comparisons if row['circuit']=='multiplier')
++    tiling=sorted(select(original,experiment='memory_tiling'),key=lambda r:int(r['tile_words']))
++    groups=sorted(select(tuned,experiment='groups'),key=lambda r:int(r['groups']))
++    schedules=select(tuned,experiment='hierarchical_scheduling',thread_schedule='dynamic')
++    stat=next(row for row in schedules if row['mpi_schedule']=='static')
++    dyn=next(row for row in schedules if row['mpi_schedule']=='dynamic')
++    weighted=next(row for row in schedules if row['mpi_schedule']=='weighted')
++    text='# CPU／MPI 單節點實驗報告\n\n'
++    text+=('已完成兩批共 **205 組設定、2,050 次 measured repeats**；每組 3 warmups、10 repeats，所有輸出完整比對 scalar，全部 PASS。'
++           '另有 42 組 MPI 邊界設定各執行兩次、CPU-only 的獨立 Python oracle，以及 1,152 個 weighted partition 測試。\n\n'
++           '環境：單台 WSL Ubuntu／Intel i5-13500H，固定使用 logical CPU IDs `0,2,4,6,8,10,12,14`。這是 WSL 暴露的 virtual topology，不能當作實體 P／E core mapping 或多節點結果。\n\n')
++    text+='## 相同 8 個 logical CPUs 的結果\n\n'
++    text+='65,536 patterns、AVX2、GROUPS=4、tile=8；採 median request time：\n\n'
++    text+=table(comparisons,[('circuit','Circuit'),('pthread_ms','pthread 1×8 (ms)'),('mpi_ms','MPI 8×1 (ms)'),('hybrid_config','最佳多 rank Hybrid'),('hybrid_ms','Hybrid (ms)'),('mpi_api_percent','MPI 8×1 API time (%)')])
++    text+='\n「多 rank Hybrid」限定 rank count >1；另測了 MPI runtime 包裝 pthread 的 1×8。單機 pthread 在以上三個 circuits 均較快。\n\n'
++    text+=f'![固定資源執行時間](../results/mpi/figures/{V2}/01_execution_time.png)\n\n'
++    text+='## 實驗問題的答案\n\n'
++    text+=('1. **MPI 是否比 pthread 快？** 本批固定 8 CPUs、65,536 patterns、tile=8 的三個 circuits 都沒有；見上表。\n'
++           f"2. **Hybrid 是否比 MPI-only 快？** multiplier 的多 rank Hybrid {multiplier['hybrid_config']} 是 {multiplier['hybrid_ms']:.4f} ms，"
++           f"比 MPI 8×1 的 {multiplier['mpi_ms']:.4f} ms 快 {multiplier['mpi_ms']/multiplier['hybrid_ms']:.2f} 倍，但仍慢於 pthread {multiplier['pthread_ms']:.4f} ms。\n"
++           '3. **最佳 rank count？** 不同 circuit／資源定義不同。固定 8 CPUs 的整體最佳都是 pthread-only；若限於真正多 rank Hybrid，候選如下表。純 MPI 的獨立 strong-scaling sweep 中，adder 最低 median 為 2 ranks、multiplier 為 8 ranks，不能直接外推成全域最優。\n'
++           '4. **最佳 threads/rank？** 固定資源的整體最佳為不使用 MPI 的 8 pthreads；MPI 候選的 rank/thread 組合依 circuit 而異。\n'
++           f"5. **Communication 比例？** 上表為最慢 elapsed rank 的 MPI API time，multiplier 8×1 約 {multiplier['mpi_api_percent']:.2f}%。包含 blocking wait／idle，並非純網路傳輸時間。\n"
++           '6. **MPI 是否增加記憶體？** 增加 sum of rank process-lifetime peak RSS；注意 shared pages 可能重複計算，這不是同時 job peak。\n'
++           f"7. **Dynamic 是否有效？** multiplier 4×2、pthread dynamic 時，static {stat['total_ms']:.4f} ms、dynamic {dyn['total_ms']:.4f} ms。"
++           f"LBE 從 {stat['load_balance_efficiency']:.3f} 變成 {dyn['load_balance_efficiency']:.3f}，但總時間反而較長；dedicated master 只留下 6 compute workers。\n"
++           f"8. **Weighted 是否優於 Dynamic？** 相同 4×2／thread dynamic 下，weighted {weighted['total_ms']:.4f} ms 較 dynamic 快，"
++           f"但仍慢於 static，且另有 {weighted['calibration_ms']:.4f} ms 的 calibration setup；不能只看 request time 忽略校正。\n"
++           '9. **GROUPS 是否仍有收益？** 未得到可泛化的穩定收益；tile=8 時 GROUPS=4／8 的主要 unrolled group block 不會執行（需要至少 16／32 words），改走 fallback AVX2 loop。微小差異不能當成 group parallelism 已生效的證據。\n'
++           '10. **哪些 circuit／pattern 適合 MPI？** 較大的 multiplier 在 tile=8 的 MPI rank scaling 有加速，但本機仍未超越 pthread-only；adder 的 64–1,048,576 patterns sweep 中 MPI 8×1 未勝過 single-thread。Hybrid 在最大 adder case 勝過 single-thread，仍慢於 pthread。尚未對 multiplier 做完整 pattern crossover，不能聲稱已找到通用門檻。\n'
++           '11. **big／little／mixed 有何差異？** 未執行：無真實異質叢集與 allocation。\n'
++           '12. **是否值得整合最終 CPU backend？** 保留為可選 distributed backend 與研究介面；目前單節點預設優先 pthread／適當 tile，小 workload 優先 single-thread。不能從本機結果宣稱 MPI 為預設最快。\n'
++           '13. **哪些尚未執行？** 真正多節點／異質節點／SLURM 相容性／NUMA remote-memory／NIC counters；derived datatype、double-buffer overlap、computing master、throughput-aware dynamic chunk 未實作或未測。\n\n')
++    text+='## 記憶體比較\n\n'
++    text+=table(comparisons,[('circuit','Circuit'),('cpu_rss','pthread sum peak RSS (MiB)'),('mpi_rss','MPI 8×1 sum peak RSS (MiB)'),('hybrid_rss','多 rank Hybrid sum peak RSS (MiB)')])
++    text+=('\nPeak RSS 包含 oracle、calibration 與 warmup；每 rank current RSS、PSS、buffer bytes 另存 raw/memory.csv。'
++           '不能把 sum of per-rank lifetime peaks 當成同時 job-memory peak。\n\n')
++    text+='## Tile-size 追查\n\n'
++    text+='第一批固定 multiplier、4 ranks×2 threads，只改 tile words：\n\n'
++    text+=table(tiling,[('tile_words','Tile words'),('total_ms','Median total (ms)'),('sum_rank_peak_rss_mib','Sum rank peak RSS (MiB)')])
++    t8=next(row for row in tiling if row['tile_words']=='8');t64=next(row for row in tiling if row['tile_words']=='64')
++    text+=f"\n同批 controlled sweep 中 tile=8 約快 {t64['total_ms']/t8['total_ms']:.2f} 倍。較小 intermediate working set 可能改善 cache locality；未取得 cache hardware counters，因此這是與資料相符的解釋，並非 cache-miss 的直接量測。第二批另開新資料目錄驗證 tile=8，未覆蓋第一批。\n\n"
++    text+='## GROUPS 與 Scheduling\n\n'
++    text+=table(groups,[('groups','GROUPS'),('tile_words','Tile words'),('total_ms','Median total (ms)')])
++    text+='\n'+table(schedules,[('mpi_schedule','MPI scheduling'),('total_ms','Median total (ms)'),('calibration_ms','Calibration (ms)'),('load_balance_efficiency','LBE')])
++    text+=f'\n![兩層 Scheduling](../results/mpi/figures/{V2}/21_hierarchical_scheduling.png)\n\n'
++    text+=('## 測量界線與限制\n\n'
++           '- request time 是 barrier 後到 input generation／distribution、simulation、gather／reorder／tail mask 完成的最大 rank elapsed time；不含 MPI_Init、parse、初始化 broadcast、oracle、calibration、warmups 與輸出檔案。setup 與 launcher wall time 另記。\n'
++           '- 每個階段各自取 max 僅供診斷，不能直接相加當作 global wall time。nonblocking 只比較 collective API，立即 Wait，沒有 overlap 實測。\n'
++           '- 原始 telemetry schema 1 的 active_compute_workers 欄位代表配置的 compute slots。原始 CSV／JSONL 保留不改；summary 另從每個 thread 的 tiles 計算 actual_busy_threads_median，並列 configured_compute_workers。後續 schema 2 已區分實際有工作的 threads。\n'
++           '- memory／communication buffer recycling 的開關同時影響 thread-local 與 communication buffers；本次沒有把這兩部分 allocation 收益完全拆開。\n'
++           '- Ablation 的參考配置固定為 4×2，並非所有候選中最佳 Hybrid。Without-pthread／without-MPI 會改變 compute 資源或程序模型，圖中明列 worker counts；without-tiling 也會減少可平行 tiles，不能全歸因於 cache。\n'
++           '- 程式只支援 normalized combinational binary AIGER，目前 backend 為 x86_64；不同 ARM／x86 架構的共同 executable 尚未提供。\n'
++           '- WSL、主機背景工作、CPU 頻率與虛擬化噪音仍存在；保留 mean／median／stdev／IQR。不同實驗組中相同設定的差異也顯示噪音，沒有宣稱小幅收益具有統計顯著性。\n\n')
++    text+='## 檔案與重現\n\n'
++    for batch,label in [(V1,'初始 sweep：123 組／1,230 repeats'),(V2,'tile=8 follow-up：82 組／820 repeats')]:
++        text+=f'- {label}：[raw timing](../results/mpi/raw/{batch}/timing.csv)、[summary](../results/mpi/summary/{batch}/mpi_summary.csv)、[manifest](../results/mpi/logs/{batch}/manifest.json)、[圖表](../results/mpi/figures/{batch}/figure_index.csv)。\n'
++    text+=('\n程式與單機／多節點腳本見 [MPI_REPRODUCIBILITY.md](MPI_REPRODUCIBILITY.md)。'
++           '每批 source_snapshot 與 manifest SHA256 相符，保留量測當時的程式；後續 telemetry／參數驗證修正不會回寫原始數據。\n')
++    if not args.log_only:
++        (ROOT/'docs/MPI_BENCHMARK_REPORT.md').write_text(text,encoding='utf-8')
++    log=('# MPI Experiment Log\n\n'
++         '本紀錄區分「新增實作」、「既有實作的參數調整」與「量測後修正」。完整檔案／函式／程式碼紀錄見 '
++         '[MPI_IMPLEMENTATION_CHANGES.md](MPI_IMPLEMENTATION_CHANGES.md)；實際 unified diffs 與檔案清單見 '
++         '[changes](../results/mpi/changes/file_inventory.csv)。原始 CSV／JSONL 與量測時的 snapshots 保留不變。\n\n')
++    for batch,title,rows,hypothesis,decision in [
++        (V1,'MPI-LOCAL-01 初始受控 sweep',original,'MPI 分配可能提升 throughput；較多 ranks 可能增加 runtime／memory 成本。','Conditional：保留實作與慢結果；tile sweep 發現 working-set 問題，另做 follow-up。'),
++        (V2,'MPI-LOCAL-02 tile=8 follow-up',tuned,'縮小 intermediate working set 後，重新比較固定資源，避免用不合適 tile 判斷 MPI。','Keep：保留 tile=8 單機候選；單節點優先 pthread，MPI 保留為多節點可選 backend。')]:
++        log+=f'## {title}\n\n'
++        log+='### Objective\n\n比較相同 logical CPU 資源下 single-thread／pthread／MPI／Hybrid 的 request latency 與記憶體。\n\n'
++        log+='### Hypothesis\n\n'+hypothesis+'\n\n'
++        log+='### Implementation Changes\n\n'+implementation_changes(batch)
++        log+='### Hardware Configuration\n\nWSL、i5-13500H、同一組 8 logical CPUs；非多節點。\n\n'
++        log+='### Controlled Variables\n\n同 circuit、seed=42、AVX2 kernel、固定 cpuset；每項 experiment 的 defaults／overrides 見 manifest；3 warmups／10 repeats。\n\n'
++        log+='### Manipulated Variables\n\n分組改 ranks／threads、pattern count、scheduling、chunks、GROUPS、tile、layout、input generation 或 recycling；不將跨資源 ablation 當單因子效果。\n\n'
++        log+='### Correctness Results\n\n全部 measured repeats 與完整 scalar output 一致。\n\n'
++        sample=[row for row in rows if row['experiment']=='fixed_resources' and Path(row['circuit']).stem=='multiplier']
++        for row in sample:row['configuration']=f"{row['implementation']} {row['mpi_ranks']}×{row['threads_per_rank']}"
++        log+='### Execution Time\n\n'+table(sample,[('configuration','Version'),('compute_ms','Compute max (ms)'),('scatter_ms','Scatter max (ms)'),('gather_ms','Gather max (ms)'),('total_ms','Total (ms)')])
++        log+='\n### Memory Usage\n\n'+table(sample,[('configuration','Version'),('peak_rank_rss_mib','Rank peak (MiB)'),('sum_rank_peak_rss_mib','Sum rank peaks (MiB)')])
++        log+='\n### Workload Distribution\n\n每 rank 的 host、words、tiles、compute／wait，以及每 thread 的 CPU 與 tiles 已保存在 rank_stats.csv／thread_stats.csv；不是從平均 throughput 推算。\n\n'
++        log+='### Analysis\n\n'+('初始 tile=64 的大 working set 限制 throughput；memory_tiling 的 tile=8 提供較低時間與 RSS，需追查。' if batch==V1 else 'tile=8 改善 multiplier；固定 8 CPUs 時 pthread 仍勝過 MPI。Dynamic 改善 LBE 但 master 與 communication 成本使總時間增加。')+'\n\n'
++        log+='### Decision\n\n'+decision+'\n\n'
++        log+='### Next Experiment\n\n'+('以新批次做 tile=8 fixed-resource follow-up。' if batch==V1 else '在實際叢集先做小型 MPI smoke，再以相同資源執行多節點 strong／weak scaling；異質 weighted 結論等待實測。')+'\n\n'
++        log+=f'逐設定即時紀錄：[EXPERIMENT_LOG.md](../results/mpi/logs/{batch}/EXPERIMENT_LOG.md)。\n\n'
++    log+='''## MPI-POST-01 量測結束後的修正（不是新的效能實驗）
++
++| 檔案／函式 | 實際修改前 → 修改後 | 驗證 |
++|---|---|---|
++| `cpu_backend.hpp::options()` | dynamic/guided 可能接受未實作的 communication/layout → 明確拒絕非 blocking rank-major 組合 | unsupported-combination regression |
++| `mpi_main.cpp::check_node_memory()`、`main()` | 只有 per-rank cap → 增加 node aggregate estimate + 每 rank runtime 預留，限制為 MemAvailable 65% | schema2／oversized-memory checks |
++| `mpi_main.cpp::main()` telemetry | active_compute_workers 記 configured slots → schema2 分列 configured slots、實際有 tiles 的 threads、active ranks | static／weighted／dynamic／guided regression |
++| `collect_mpi_results.py::main()` | summary 沿用舊 raw 欄位 → 從 thread tiles 推導 actual_busy_threads_median；保留 configured 值 | 原始資料不改寫 |
++| `scripts/build_mpi.sh` | 固定 compiler 與系統 JSON header path → CXX／MPICXX／JSON_INCLUDE 與 compiler header check | 重建與 syntax check |
++| collector／plotter | 單機文案與 scaling 分組 → 增加 cluster 資料處理 | 本機資料處理；未在實際叢集執行 |
++
++對照：[post_measurement_fixes.patch](../results/mpi/changes/post_measurement_fixes.patch)。其他 build／analysis／多節點腳本的逐檔用途見 [實際修改紀錄](MPI_IMPLEMENTATION_CHANGES.md#分析工具建置與多節點腳本)。
++
++這些修正沒有被回填成兩批量測所用程式。量測結果對應 archived sources；修正後版本只做對應 regression checks，未宣稱重新量測 2,050 次。
++
++## DOC-01 補齊實際修改紀錄
++
++新增 MPI_IMPLEMENTATION_CHANGES.md、document_mpi_changes.py、實際 patch／inventory／hash manifest；更新本 log 的生成器，分列兩批實際修改並加入 `--log-only`。本次只補文件與差異產物，不改 CPU／MPI 演算法或原始 benchmark 數據，不重跑效能實驗。
++'''
++    (ROOT/'docs/MPI_EXPERIMENT_LOG.md').write_text(log,encoding='utf-8')
++    print('Wrote experiment log.' if args.log_only else 'Wrote combined final report and experiment log.')
++
++
++if __name__=='__main__':main()
+--- /dev/null
++++ b/docs/BENCHMARK_REPORT.md
+@@ -0,0 +1,7 @@
++# Benchmark Report
++
++本次 CPU／MPI 單節點實測報告：[MPI_BENCHMARK_REPORT.md](MPI_BENCHMARK_REPORT.md)。
++
++保留每批 raw timing／memory／rank／thread／communication／correctness／hardware CSV，並將 summaries、PNG／SVG figures 與 logs 分開保存。Single-node rank scaling 與真實 multi-node scaling 明確分列，沒有以多 process 冒充多節點。
++
++尚未執行的 multi-node、big／little／mixed、NUMA remote access 等限制與原因，見 [MPI_ENVIRONMENT_CHECK.md](MPI_ENVIRONMENT_CHECK.md)。
+--- /dev/null
++++ b/docs/CPU_OPTIMIZATION.md
+@@ -0,0 +1,13 @@
++# CPU Optimization
++
++本次建立的 benchmark CPU backend 位於 [cpu_backend.hpp](../include/mpi/cpu_backend.hpp)。ABC 原本的 `giaSimBase.c`／`giaSim.c` 未修改。
++
++實作順序為 scalar oracle → uint64_t bit packing → AVX2 → GROUPS specialization → pattern tiling → persistent pthread pool → static／dynamic thread queue → buffer recycling。資料與 gate 語意沿用 ABC MiniAIG parser 與 AND／complemented-edge 定義。
++
++單機 CPU-only binary 使用同一 local kernel，沒有連結 MPI；因此可公平比較 MPI wrapper 與 runtime 的額外成本。`runabc -t` 的 synthesis-session 測試不是本次 pattern-level pthread backend。
++
++實際 scalar／packed／SIMD baseline、GROUPS 與 tile-size 敏感度保存在 results/mpi 的獨立批次，詳細比較見 [MPI_BENCHMARK_REPORT.md](MPI_BENCHMARK_REPORT.md)。效能結論限於實測 circuits／patterns／WSL 環境。
++
++已發現 multiplier 的 tile=8 在第一批受控 tiling 測試中顯著優於 tile=64，並另開新批固定資源比較，未覆蓋舊資料。可能原因是 intermediate working set／cache locality；目前沒有硬體 cache counters 證據，不能斷言已量測到 cache-miss reduction。
++
++MPI-only／Hybrid 整合方式與支援範圍見 [MPI_OPTIMIZATION.md](MPI_OPTIMIZATION.md)；重現步驟見 [MPI_REPRODUCIBILITY.md](MPI_REPRODUCIBILITY.md)。
+--- /dev/null
++++ b/docs/MPI_BENCHMARK_REPORT.md
+@@ -0,0 +1,94 @@
++# CPU／MPI 單節點實驗報告
++
++已完成兩批共 **205 組設定、2,050 次 measured repeats**；每組 3 warmups、10 repeats，所有輸出完整比對 scalar，全部 PASS。另有 42 組 MPI 邊界設定各執行兩次、CPU-only 的獨立 Python oracle，以及 1,152 個 weighted partition 測試。
++
++環境：單台 WSL Ubuntu／Intel i5-13500H，固定使用 logical CPU IDs `0,2,4,6,8,10,12,14`。這是 WSL 暴露的 virtual topology，不能當作實體 P／E core mapping 或多節點結果。
++
++## 相同 8 個 logical CPUs 的結果
++
++65,536 patterns、AVX2、GROUPS=4、tile=8；採 median request time：
++
++| Circuit | pthread 1×8 (ms) | MPI 8×1 (ms) | 最佳多 rank Hybrid | Hybrid (ms) | MPI 8×1 API time (%) |
++|---|---|---|---|---|---|
++| adder | 1.0503 | 2.1492 | 2×4 | 1.4416 | 36.7929 |
++| bar | 1.0527 | 1.6142 | 4×2 | 1.4693 | 30.5122 |
++| multiplier | 3.3356 | 6.0420 | 2×4 | 3.9718 | 19.3125 |
++
++「多 rank Hybrid」限定 rank count >1；另測了 MPI runtime 包裝 pthread 的 1×8。單機 pthread 在以上三個 circuits 均較快。
++
++![固定資源執行時間](../results/mpi/figures/single-node-20261208-tile8/01_execution_time.png)
++
++## 實驗問題的答案
++
++1. **MPI 是否比 pthread 快？** 本批固定 8 CPUs、65,536 patterns、tile=8 的三個 circuits 都沒有；見上表。
++2. **Hybrid 是否比 MPI-only 快？** multiplier 的多 rank Hybrid 2×4 是 3.9718 ms，比 MPI 8×1 的 6.0420 ms 快 1.52 倍，但仍慢於 pthread 3.3356 ms。
++3. **最佳 rank count？** 不同 circuit／資源定義不同。固定 8 CPUs 的整體最佳都是 pthread-only；若限於真正多 rank Hybrid，候選如下表。純 MPI 的獨立 strong-scaling sweep 中，adder 最低 median 為 2 ranks、multiplier 為 8 ranks，不能直接外推成全域最優。
++4. **最佳 threads/rank？** 固定資源的整體最佳為不使用 MPI 的 8 pthreads；MPI 候選的 rank/thread 組合依 circuit 而異。
++5. **Communication 比例？** 上表為最慢 elapsed rank 的 MPI API time，multiplier 8×1 約 19.31%。包含 blocking wait／idle，並非純網路傳輸時間。
++6. **MPI 是否增加記憶體？** 增加 sum of rank process-lifetime peak RSS；注意 shared pages 可能重複計算，這不是同時 job peak。
++7. **Dynamic 是否有效？** multiplier 4×2、pthread dynamic 時，static 4.1528 ms、dynamic 6.6850 ms。LBE 從 0.851 變成 0.975，但總時間反而較長；dedicated master 只留下 6 compute workers。
++8. **Weighted 是否優於 Dynamic？** 相同 4×2／thread dynamic 下，weighted 4.5412 ms 較 dynamic 快，但仍慢於 static，且另有 4.2915 ms 的 calibration setup；不能只看 request time 忽略校正。
++9. **GROUPS 是否仍有收益？** 未得到可泛化的穩定收益；tile=8 時 GROUPS=4／8 的主要 unrolled group block 不會執行（需要至少 16／32 words），改走 fallback AVX2 loop。微小差異不能當成 group parallelism 已生效的證據。
++10. **哪些 circuit／pattern 適合 MPI？** 較大的 multiplier 在 tile=8 的 MPI rank scaling 有加速，但本機仍未超越 pthread-only；adder 的 64–1,048,576 patterns sweep 中 MPI 8×1 未勝過 single-thread。Hybrid 在最大 adder case 勝過 single-thread，仍慢於 pthread。尚未對 multiplier 做完整 pattern crossover，不能聲稱已找到通用門檻。
++11. **big／little／mixed 有何差異？** 未執行：無真實異質叢集與 allocation。
++12. **是否值得整合最終 CPU backend？** 保留為可選 distributed backend 與研究介面；目前單節點預設優先 pthread／適當 tile，小 workload 優先 single-thread。不能從本機結果宣稱 MPI 為預設最快。
++13. **哪些尚未執行？** 真正多節點／異質節點／SLURM 相容性／NUMA remote-memory／NIC counters；derived datatype、double-buffer overlap、computing master、throughput-aware dynamic chunk 未實作或未測。
++
++## 記憶體比較
++
++| Circuit | pthread sum peak RSS (MiB) | MPI 8×1 sum peak RSS (MiB) | 多 rank Hybrid sum peak RSS (MiB) |
++|---|---|---|---|
++| adder | 23.1406 | 174.7422 | 51.3203 |
++| bar | 22.8906 | 173.0391 | 89.7930 |
++| multiplier | 23.0469 | 186.8906 | 61.5586 |
++
++Peak RSS 包含 oracle、calibration 與 warmup；每 rank current RSS、PSS、buffer bytes 另存 raw/memory.csv。不能把 sum of per-rank lifetime peaks 當成同時 job-memory peak。
++
++## Tile-size 追查
++
++第一批固定 multiplier、4 ranks×2 threads，只改 tile words：
++
++| Tile words | Median total (ms) | Sum rank peak RSS (MiB) |
++|---|---|---|
++| 8 | 4.2516 | 102.9062 |
++| 32 | 22.6632 | 142.9180 |
++| 64 | 22.7216 | 196.3164 |
++| 128 | 21.7995 | 303.5781 |
++
++同批 controlled sweep 中 tile=8 約快 5.34 倍。較小 intermediate working set 可能改善 cache locality；未取得 cache hardware counters，因此這是與資料相符的解釋，並非 cache-miss 的直接量測。第二批另開新資料目錄驗證 tile=8，未覆蓋第一批。
++
++## GROUPS 與 Scheduling
++
++| GROUPS | Tile words | Median total (ms) |
++|---|---|---|
++| 1 | 8 | 4.2964 |
++| 2 | 8 | 5.6662 |
++| 4 | 8 | 4.1277 |
++| 8 | 8 | 4.7445 |
++
++| MPI scheduling | Median total (ms) | Calibration (ms) | LBE |
++|---|---|---|---|
++| guided | 5.3400 | 0.0000 | 0.9847 |
++| dynamic | 6.6850 | 0.0000 | 0.9747 |
++| static | 4.1528 | 0.0000 | 0.8509 |
++| weighted | 4.5412 | 4.2915 | 0.8574 |
++| hardware | 4.8691 | 0.0000 | 0.8554 |
++
++![兩層 Scheduling](../results/mpi/figures/single-node-20261208-tile8/21_hierarchical_scheduling.png)
++
++## 測量界線與限制
++
++- request time 是 barrier 後到 input generation／distribution、simulation、gather／reorder／tail mask 完成的最大 rank elapsed time；不含 MPI_Init、parse、初始化 broadcast、oracle、calibration、warmups 與輸出檔案。setup 與 launcher wall time 另記。
++- 每個階段各自取 max 僅供診斷，不能直接相加當作 global wall time。nonblocking 只比較 collective API，立即 Wait，沒有 overlap 實測。
++- 原始 telemetry schema 1 的 active_compute_workers 欄位代表配置的 compute slots。原始 CSV／JSONL 保留不改；summary 另從每個 thread 的 tiles 計算 actual_busy_threads_median，並列 configured_compute_workers。後續 schema 2 已區分實際有工作的 threads。
++- memory／communication buffer recycling 的開關同時影響 thread-local 與 communication buffers；本次沒有把這兩部分 allocation 收益完全拆開。
++- Ablation 的參考配置固定為 4×2，並非所有候選中最佳 Hybrid。Without-pthread／without-MPI 會改變 compute 資源或程序模型，圖中明列 worker counts；without-tiling 也會減少可平行 tiles，不能全歸因於 cache。
++- 程式只支援 normalized combinational binary AIGER，目前 backend 為 x86_64；不同 ARM／x86 架構的共同 executable 尚未提供。
++- WSL、主機背景工作、CPU 頻率與虛擬化噪音仍存在；保留 mean／median／stdev／IQR。不同實驗組中相同設定的差異也顯示噪音，沒有宣稱小幅收益具有統計顯著性。
++
++## 檔案與重現
++
++- 初始 sweep：123 組／1,230 repeats：[raw timing](../results/mpi/raw/single-node-20261208-v1/timing.csv)、[summary](../results/mpi/summary/single-node-20261208-v1/mpi_summary.csv)、[manifest](../results/mpi/logs/single-node-20261208-v1/manifest.json)、[圖表](../results/mpi/figures/single-node-20261208-v1/figure_index.csv)。
++- tile=8 follow-up：82 組／820 repeats：[raw timing](../results/mpi/raw/single-node-20261208-tile8/timing.csv)、[summary](../results/mpi/summary/single-node-20261208-tile8/mpi_summary.csv)、[manifest](../results/mpi/logs/single-node-20261208-tile8/manifest.json)、[圖表](../results/mpi/figures/single-node-20261208-tile8/figure_index.csv)。
++
++程式與單機／多節點腳本見 [MPI_REPRODUCIBILITY.md](MPI_REPRODUCIBILITY.md)。每批 source_snapshot 與 manifest SHA256 相符，保留量測當時的程式；後續 telemetry／參數驗證修正不會回寫原始數據。
+--- /dev/null
++++ b/docs/MPI_ENVIRONMENT_CHECK.md
+@@ -0,0 +1,81 @@
++# MPI 實驗環境檢查
++
++檢查日期：2026-12-08（Asia/Taipei）。本文件僅記錄環境與 smoke test，尚未產生 AIG 效能 benchmark 結論。
++
++## 結論
++
++目前環境足以進行單機 MPI、pthread、Hybrid、Scheduling 與 Communication 的程式開發及受控測試，**不足以完成 experiment_prompt_v1.txt 的所有實驗**。
++
++多節點 Strong Scaling 與 big／little／mixed 需要可登入、已分配資源的真實叢集；NUMA remote-memory 實驗在目前單一 NUMA domain 不適用。不可將同一台機器上的多個 MPI processes 當作多節點數據。
++
++## 已確認的環境
++
++| 項目 | 實際狀態 |
++|---|---|
++| 主機 | VICTUS；Windows 11 + WSL Ubuntu 26.04.1 |
++| CPU | Intel Core i5-13500H；WSL 暴露 16 logical CPUs |
++| 虛擬拓樸 | WSL 顯示 8 cores × 2 threads；不能據此推定實體 P／E core 分布 |
++| SIMD | CPU flags 含 AVX2；probe 亦實際執行 AVX2 AND-NOT 並比對 scalar |
++| NUMA | 1 domain；local CPU affinity 0–15 |
++| WSL RAM | 約 7.6 GiB，檢查時約 6.6 GiB available；Swap 2 GiB |
++| 主機 RAM | 約 16 GiB，第一次檢查時可用約 1 GiB；屬瞬時值 |
++| 專案磁碟 | C 槽使用率約 99%，剩約 7.8 GiB；大型結果與 builds 必須先估算 |
++| WSL root 磁碟 | 顯示大量邏輯剩餘空間，但虛擬磁碟的實際成長仍受 Windows 儲存空間限制 |
++| Compiler | gcc／g++／make 可用 |
++| MPI | Open MPI 5.0.10；mpicxx 編譯及 1／2／4 ranks 執行通過 |
++| Threads | pthread 編譯、啟動、join 通過；MPI_THREAD_FUNNELED 支援通過 |
++| 繪圖 | Python、NumPy、Matplotlib；實際產生 PNG（200 DPI）及 SVG |
++| 記憶體介面 | getrusage、/proc/self/status、/proc/self/smaps_rollup 可讀 |
++| EPFL | 已取得官方 lsils/benchmarks checkout；commit 記錄於 preflight |
++| SLURM | 無 srun／sbatch／sinfo／sacct；無 SLURM_JOB_ID 或 allocation |
++| perf | 程式存在，但 WSL 未暴露 cycles／instructions 硬體事件 |
++
++MPI launcher 的 `mpirun --version` 有缺少 help-schizo-ompi.txt 的套件訊息資源問題。使用 `ompi_info --version` 與 `mpicxx --showme:version` 確認版本；真正的 MPI collectives 與 pthread 測試通過。這項顯示問題未宣稱已修復。
++
++## 已補齊工具
++
++在 Ubuntu 安裝 openmpi-bin、libopenmpi-dev、python3-matplotlib、python3-numpy、nlohmann-json3-dev、cmake、numactl、libpmix-bin；openmpi-common 已存在。未在本機安裝 SLURM server，因為本機 scheduler 無法取代真實叢集。
++
++## 實驗可行性
++
++| 實驗 | 目前可行性 | 條件／限制 |
++|---|---|---|
++| M0 CPU baselines、M1 Static MPI | 可開發並實測 | 尚需建立獨立 benchmark backend |
++| M2 metadata／buffer reuse、distributed input、layout | 可開發並實測 | 單機共享記憶體 transport 的結果不能外推至網路 |
++| M3 MPI + pthread | 可開發並實測 | 控制 CPU affinity，避免超出允許的 logical CPUs |
++| M4 weighted scheduling | 可單機測試演算法與 calibration | 真正異質節點效益待叢集 |
++| M5／M6 dynamic 與 hierarchical scheduling | 可開發並實測 | 必須分列 dedicated master 與 compute workers |
++| M7 non-blocking／double buffering | 可開發並實測 | 是否 overlap 需實測，不能從 API 名稱推論 |
++| M8 NUMA | 部分不適用 | 僅一個 NUMA domain，不能量測 remote NUMA 效果 |
++| MPI-A 固定單機資源比較 | 可執行 | 以允許的 CPUs 為上限；記錄 WSL 虛擬化限制 |
++| MPI-B 多節點 Strong Scaling | 無法執行 | 缺第二台以上節點與可使用的叢集 |
++| MPI-C Weak Scaling | 可做單機 rank scaling | 多節點結果另列 Pending |
++| MPI-D／E pattern 與 circuit sensitivity | 有條件可執行 | 大電路需 tiling、recycling、記憶體預估 |
++| MPI-F big／little／mixed | 無法執行 | 缺真實異質節點、allocation、硬體資訊 |
++| MPI-G–K 單機調參、記憶體、ablation | 可開發並實測 | OpenMP backend 尚未存在；不能將 pthread 範例當成完成版 |
++| srun MPI plugin／binding 相容性 | 尚不能確認 | 必須在實際叢集檢查 `srun --mpi=list` 等設定 |
++| cache misses／硬體 bandwidth profiling | 受限 | perf 硬體事件不可用；時間、RSS 與顯式 bytes 仍可量測 |
++
++## Repository 前置缺口
++
++目前 checkout 是 ABC，已有 bit-parallel 模擬參考與 MiniAIG parser，但沒有任務文件假定的獨立 CPU SIMD／GROUPS benchmark、pattern tiling backend、pthread pool、動態工作佇列、既有 CSV 與 optimization docs。`src/runabc.c -t` 是多個獨立 ABC synthesis sessions 的一致性測試，並非 pattern-level simulation parallelization。
++
++這些是待實作軟體，不是再安裝某個套件即可解決。不能以 README 範例通過作為 MPI 模擬器已完成的證據。
++
++## 記憶體與儲存注意事項
++
++單一完整 intermediate array 約需 `node_count * ceil(pattern_count / 64) * 8` bytes。若每個 thread 複製完整陣列，還需乘上 thread 數；加上 MPI circuit 複本、input、output、communication buffers 與 runtime RSS 才是總預估。後續優先使用 pattern tiling，並在啟動大型設定前估算 aggregate memory。
++
++正式量測前建議關閉高記憶體／CPU 背景工作，並釋出更多 C 槽空間。WSL 的 `available` 與 Windows 的 free RAM 是不同視角，不可相加，也不能單看其中之一保證不會 OOM。
++
++## 重現檢查
++
++在 WSL 的專案根目錄執行：
++
++```bash
++python3 benchmarks/check_mpi_environment.py
++```
++
++每次寫入新的 `results/mpi/preflight/<UTC timestamp>/`，不覆蓋舊記錄。內含工具版本、CPU／NUMA、記憶體、磁碟、套件問題、MPI rank／affinity／RSS、PNG／SVG probe 與 environment.json。
++
++MPI probe 對 65 patterns 計算 `a & ~b`，與逐 bit scalar oracle 全部比對；4 ranks 包含兩個零工作 rank。這只驗證執行環境，不是完整 AIG simulator correctness 或效能實驗。
+--- /dev/null
++++ b/docs/MPI_EXPERIMENT_LOG.md
+@@ -0,0 +1,196 @@
++# MPI Experiment Log
++
++本紀錄區分「新增實作」、「既有實作的參數調整」與「量測後修正」。完整檔案／函式／程式碼紀錄見 [MPI_IMPLEMENTATION_CHANGES.md](MPI_IMPLEMENTATION_CHANGES.md)；實際 unified diffs 與檔案清單見 [changes](../results/mpi/changes/file_inventory.csv)。原始 CSV／JSONL 與量測時的 snapshots 保留不變。
++
++## MPI-LOCAL-01 初始受控 sweep
++
++### Objective
++
++比較相同 logical CPU 資源下 single-thread／pthread／MPI／Hybrid 的 request latency 與記憶體。
++
++### Hypothesis
++
++MPI 分配可能提升 throughput；較多 ranks 可能增加 runtime／memory 成本。
++
++### Implementation Changes
++
++這批之前新增獨立 benchmark backend；不是修改 ABC 原有 `giaSimBase.c`。
++
++| 新增檔案 | 實際函式／修改 | 對照 CLI／量測 |
++|---|---|---|
++| `include/mpi/cpu_backend.hpp` | `read_circuit()` 重用 MiniAIG parser；新增 POD circuit、depth／width；`scalar()` 完整 oracle；`input_word()`／`generate()` 固定 global input identity；`mask_tail()` 清除無效 bits | 全部設定的 correctness 與 circuit statistics |
++| 同上 | `packed()` 64-bit bit packing；`avx<G>()` AVX2 + GROUPS=1/2/4/8；`select_kernel()` runtime ISA 檢查 | `--simd`、`--groups`；cpu_baselines／groups |
++| 同上 | `Pool::tile()` 每 worker 只配置當前 tile；`Pool::execute()` static 或 atomic queue；constructor／`entry()` 建立 persistent pthreads；recycling 分支重用 buffer | `--tile-words`、`--threads`、`--thread-schedule`、`--thread-chunk`、`--buffer-recycling` |
++| 同上 | `equal_partition()` 避免乘法 overflow；`weighted_partition()` 以完整 tiles 做 largest remainder | static／weighted／hardware 分配 |
++| `src/mpi/mpi_main.cpp` | `broadcast_circuit()` 傳 POD arrays；`static_round()` 分配 local words、重用 CPU pool、收集輸出；`rank_cpus()` 分配不重疊 CPUs | MPI-only／Hybrid、fixed_resources／scaling |
++| 同上 | `static_round()` rank-major pack/reorder；`per_pi_transfer()` 逐 PI／PO transfer，INT_MAX window fallback；distributed input generation；metadata／buffer reuse | `--layout`、`--input-distribution`、`--communication`、`--metadata-reuse` |
++| 同上 | `dynamic_round()` dedicated master、REQUEST/ASSIGN/RESULT/TERMINATE、ANY_SOURCE、inflight／seen tiles 驗證；guided chunk 縮小尾端工作 | `--mpi-schedule dynamic/guided`、`--mpi-chunk` |
++| 同上 | `main()` 獨立 calibration + Allgather 權重；完整 scalar verification；max-rank elapsed、RSS／PSS 與 rank 0 統一寫檔 | weighted／timing／memory／rank stats |
++| `scripts/build_mpi.sh` | CPU_ONLY 分支不連結 MPI；另一個 binary 用 mpicxx；兩者共用同一 local kernel | CPU baseline 與 MPI wrapper 可比較 |
++| `benchmarks/run_mpi_benchmark.py` | `cases()` 定義受控設定；`available_cpus()` 固定 cpuset；`main()` 隨機化順序、記錄 command/hash；`ingest()` 即時追加 CSV／Markdown | 123 組、每組 3 warmups + 10 repeats |
++
++實際 source 內容：[第一批新增 patch](../results/mpi/changes/initial_cpu_mpi.patch)；逐項函式與程式碼：[階段 A](MPI_IMPLEMENTATION_CHANGES.md#階段-a第一批實驗前新增的核心)。上述功能在同一 backend 內以選項切換，沒有假稱每項都各存一份獨立歷史 source。
++
++### Hardware Configuration
++
++WSL、i5-13500H、同一組 8 logical CPUs；非多節點。
++
++### Controlled Variables
++
++同 circuit、seed=42、AVX2 kernel、固定 cpuset；每項 experiment 的 defaults／overrides 見 manifest；3 warmups／10 repeats。
++
++### Manipulated Variables
++
++分組改 ranks／threads、pattern count、scheduling、chunks、GROUPS、tile、layout、input generation 或 recycling；不將跨資源 ablation 當單因子效果。
++
++### Correctness Results
++
++全部 measured repeats 與完整 scalar output 一致。
++
++### Execution Time
++
++| Version | Compute max (ms) | Scatter max (ms) | Gather max (ms) | Total (ms) |
++|---|---|---|---|---|
++| mpi 1×1 | 14.8387 | 0.0799 | 0.1454 | 15.4444 |
++| hybrid 2×4 | 20.2870 | 0.3812 | 0.7136 | 20.9401 |
++| pthread 1×8 | 21.5363 | 0.0000 | 0.0000 | 21.9833 |
++| hybrid 4×2 | 21.6650 | 0.6658 | 3.0035 | 22.6952 |
++| mpi 8×1 | 21.3619 | 1.0080 | 6.2663 | 22.7732 |
++| hybrid 1×8 | 22.1574 | 0.1019 | 0.1812 | 22.9565 |
++| cpu-single 1×1 | 17.4245 | 0.0000 | 0.0000 | 17.9035 |
++
++### Memory Usage
++
++| Version | Rank peak (MiB) | Sum rank peaks (MiB) |
++|---|---|---|
++| mpi 1×1 | 41.4297 | 41.4297 |
++| hybrid 2×4 | 80.0625 | 154.5156 |
++| pthread 1×8 | 116.1602 | 116.1602 |
++| hybrid 4×2 | 52.8281 | 196.1602 |
++| mpi 8×1 | 40.2969 | 280.8086 |
++| hybrid 1×8 | 134.2852 | 134.2852 |
++| cpu-single 1×1 | 24.0586 | 24.0586 |
++
++### Workload Distribution
++
++每 rank 的 host、words、tiles、compute／wait，以及每 thread 的 CPU 與 tiles 已保存在 rank_stats.csv／thread_stats.csv；不是從平均 throughput 推算。
++
++### Analysis
++
++初始 tile=64 的大 working set 限制 throughput；memory_tiling 的 tile=8 提供較低時間與 RSS，需追查。
++
++### Decision
++
++Conditional：保留實作與慢結果；tile sweep 發現 working-set 問題，另做 follow-up。
++
++### Next Experiment
++
++以新批次做 tile=8 fixed-resource follow-up。
++
++逐設定即時紀錄：[EXPERIMENT_LOG.md](../results/mpi/logs/single-node-20261208-v1/EXPERIMENT_LOG.md)。
++
++## MPI-LOCAL-02 tile=8 follow-up
++
++### Objective
++
++比較相同 logical CPU 資源下 single-thread／pthread／MPI／Hybrid 的 request latency 與記憶體。
++
++### Hypothesis
++
++縮小 intermediate working set 後，重新比較固定資源，避免用不合適 tile 判斷 MPI。
++
++### Implementation Changes
++
++這批沒有重寫 CPU／MPI kernel。經 snapshot SHA256 比對，兩批的 `include/mpi/cpu_backend.hpp` 與 `src/mpi/mpi_main.cpp` 完全相同；在三個有保存 snapshot 的 benchmark 核心檔案中，實際 source 修改只在 `benchmarks/run_mpi_benchmark.py::main()`：
++
++1. 新增 `--tile-words` 選項（預設仍是 64），讓未明示 tile 的設定可使用該次指定值。
++2. `--experiment` 從單一名稱篩選改為逗號分隔的多組篩選。
++3. defaults 的 `tile_words` 從固定 64 改讀 `args.tile_words`。
++4. manifest 新增 `default_tile_words`，保存實際使用值。
++
++這批以 `--tile-words 8` 執行 82 組設定；不是永久將 Config／CLI 預設改成 8。`without_tiling` 等有明示 tile override 的設定仍採自己的值。
++
++```bash
++python3 benchmarks/run_mpi_benchmark.py \
++  --run-id single-node-20261208-tile8 --tile-words 8 \
++  --experiment fixed_resources,strong_scaling_single_node,pattern_crossover,hierarchical_scheduling,groups,ablation
++```
++
++真實變更：[tile8_followup.patch](../results/mpi/changes/tile8_followup.patch)；作用與限制：[階段 B](MPI_IMPLEMENTATION_CHANGES.md#階段-b第二批-tile8-真正改了什麼)。縮小 tile 使用的是第一批就已存在的 `Pool::tile()`，減少 intermediate working set；不是新 SIMD algorithm。
++
++### Hardware Configuration
++
++WSL、i5-13500H、同一組 8 logical CPUs；非多節點。
++
++### Controlled Variables
++
++同 circuit、seed=42、AVX2 kernel、固定 cpuset；每項 experiment 的 defaults／overrides 見 manifest；3 warmups／10 repeats。
++
++### Manipulated Variables
++
++分組改 ranks／threads、pattern count、scheduling、chunks、GROUPS、tile、layout、input generation 或 recycling；不將跨資源 ablation 當單因子效果。
++
++### Correctness Results
++
++全部 measured repeats 與完整 scalar output 一致。
++
++### Execution Time
++
++| Version | Compute max (ms) | Scatter max (ms) | Gather max (ms) | Total (ms) |
++|---|---|---|---|---|
++| pthread 1×8 | 3.0073 | 0.0000 | 0.0000 | 3.3356 |
++| hybrid 2×4 | 3.1967 | 0.4239 | 0.2752 | 3.9718 |
++| hybrid 4×2 | 3.5893 | 0.6041 | 0.9915 | 4.4919 |
++| mpi 8×1 | 4.8053 | 0.9131 | 2.1578 | 6.0420 |
++| mpi 1×1 | 9.9354 | 0.0753 | 0.0826 | 10.4470 |
++| hybrid 1×8 | 3.0808 | 0.0830 | 0.1441 | 3.7624 |
++| cpu-single 1×1 | 10.1750 | 0.0000 | 0.0000 | 10.5457 |
++
++### Memory Usage
++
++| Version | Rank peak (MiB) | Sum rank peaks (MiB) |
++|---|---|---|
++| pthread 1×8 | 23.0469 | 23.0469 |
++| hybrid 2×4 | 33.5586 | 61.5586 |
++| hybrid 4×2 | 29.6719 | 103.1406 |
++| mpi 8×1 | 28.4883 | 186.8906 |
++| mpi 1×1 | 29.6758 | 29.6758 |
++| hybrid 1×8 | 41.0586 | 41.0586 |
++| cpu-single 1×1 | 23.3789 | 23.3789 |
++
++### Workload Distribution
++
++每 rank 的 host、words、tiles、compute／wait，以及每 thread 的 CPU 與 tiles 已保存在 rank_stats.csv／thread_stats.csv；不是從平均 throughput 推算。
++
++### Analysis
++
++tile=8 改善 multiplier；固定 8 CPUs 時 pthread 仍勝過 MPI。Dynamic 改善 LBE 但 master 與 communication 成本使總時間增加。
++
++### Decision
++
++Keep：保留 tile=8 單機候選；單節點優先 pthread，MPI 保留為多節點可選 backend。
++
++### Next Experiment
++
++在實際叢集先做小型 MPI smoke，再以相同資源執行多節點 strong／weak scaling；異質 weighted 結論等待實測。
++
++逐設定即時紀錄：[EXPERIMENT_LOG.md](../results/mpi/logs/single-node-20261208-tile8/EXPERIMENT_LOG.md)。
++
++## MPI-POST-01 量測結束後的修正（不是新的效能實驗）
++
++| 檔案／函式 | 實際修改前 → 修改後 | 驗證 |
++|---|---|---|
++| `cpu_backend.hpp::options()` | dynamic/guided 可能接受未實作的 communication/layout → 明確拒絕非 blocking rank-major 組合 | unsupported-combination regression |
++| `mpi_main.cpp::check_node_memory()`、`main()` | 只有 per-rank cap → 增加 node aggregate estimate + 每 rank runtime 預留，限制為 MemAvailable 65% | schema2／oversized-memory checks |
++| `mpi_main.cpp::main()` telemetry | active_compute_workers 記 configured slots → schema2 分列 configured slots、實際有 tiles 的 threads、active ranks | static／weighted／dynamic／guided regression |
++| `collect_mpi_results.py::main()` | summary 沿用舊 raw 欄位 → 從 thread tiles 推導 actual_busy_threads_median；保留 configured 值 | 原始資料不改寫 |
++| `scripts/build_mpi.sh` | 固定 compiler 與系統 JSON header path → CXX／MPICXX／JSON_INCLUDE 與 compiler header check | 重建與 syntax check |
++| collector／plotter | 單機文案與 scaling 分組 → 增加 cluster 資料處理 | 本機資料處理；未在實際叢集執行 |
++
++對照：[post_measurement_fixes.patch](../results/mpi/changes/post_measurement_fixes.patch)。其他 build／analysis／多節點腳本的逐檔用途見 [實際修改紀錄](MPI_IMPLEMENTATION_CHANGES.md#分析工具建置與多節點腳本)。
++
++這些修正沒有被回填成兩批量測所用程式。量測結果對應 archived sources；修正後版本只做對應 regression checks，未宣稱重新量測 2,050 次。
++
++## DOC-01 補齊實際修改紀錄
++
++新增 MPI_IMPLEMENTATION_CHANGES.md、document_mpi_changes.py、實際 patch／inventory／hash manifest；更新本 log 的生成器，分列兩批實際修改並加入 `--log-only`。本次只補文件與差異產物，不改 CPU／MPI 演算法或原始 benchmark 數據，不重跑效能實驗。
+--- /dev/null
++++ b/docs/MPI_IMPLEMENTATION_CHANGES.md
+@@ -0,0 +1,210 @@
++# CPU／MPI 實際修改紀錄
++
++## 修改範圍與版本依據
++
++這次是在 ABC repository **新增獨立的 CPU／MPI benchmark backend**，不是直接改寫 ABC 原有模擬器。`src/aig/gia/giaSimBase.c`、`src/aig/gia/giaSim.c`、原本 ABC Makefile／CMakeLists.txt、`src/runabc.c` 均未因本次 MPI 實驗而修改。
++
++原始 HEAD：`4669be7aff551411bb05fe724389300818625205`。新增程式尚未 commit，因此使用實驗 manifest 中的 SHA256 與 source snapshots 辨識實際量測版本，而不是把 HEAD 當成新增程式的版本。
++
++可核對的程式碼差異：
++
++| 階段 | 實際 diff | 解讀方式 |
++|---|---|---|
++| 第一批新增核心 | [initial_cpu_mpi.patch](../results/mpi/changes/initial_cpu_mpi.patch) | 三個核心檔案由不存在到第一批量測版本的完整內容 |
++| tile=8 follow-up | [tile8_followup.patch](../results/mpi/changes/tile8_followup.patch) | 第一批 snapshot 與第二批 snapshot 的真實 unified diff |
++| 量測後修正 | [post_measurement_fixes.patch](../results/mpi/changes/post_measurement_fixes.patch) | 第二批 snapshot 到目前核心程式的真實 diff |
++| 測試、分析、腳本與文件 | [auxiliary_additions.patch](../results/mpi/changes/auxiliary_additions.patch) | 其他新增檔案目前內容；沒有宣稱保存了每個歷史中間版本 |
++| 原有檔案 | [existing_tracked_changes.patch](../results/mpi/changes/existing_tracked_changes.patch) | `.gitignore`／`depends.sh` 相對原始 commit 的 Git diff；若 Git 正規化後無差異，就不產生該檔案的 hunk |
++
++[file_inventory.csv](../results/mpi/changes/file_inventory.csv) 列出檔案；[change_manifest.json](../results/mpi/changes/change_manifest.json) 保存 snapshot 驗證與 SHA256。實驗當時只有 CPU header、MPI main、benchmark runner 三個檔案有逐批 snapshot；無法從未保存的版本憑空產生其他檔案的歷史 diff。
++
++`depends.sh` 是先前 README build 的 CRLF→LF 環境處理；Git 經換行正規化後可能沒有文字 diff，不能把這項處理當成演算法修改。
++
++## 階段 A：第一批實驗前新增的核心
++
++第一批 `single-node-20261208-v1`：123 組設定、1,230 次 measured repeats。
++
++### A1. 新增 CPU 電路表示、輸入生成與 scalar baseline
++
++檔案：[include/mpi/cpu_backend.hpp](../include/mpi/cpu_backend.hpp)
++
++| 函式／型別 | 實際新增內容 | 目的與語意 |
++|---|---|---|
++| `Gate`、`Circuit` | 儲存 gate id、兩個 fanin literals、PI IDs、PO literals、depth／max level width | Read-only circuit metadata 可由多個 workers 共用，並可序列化給 MPI |
++| `read_circuit()` | 呼叫既有 `Mini_AigerRead()`；轉成 POD arrays，檢查 combinational binary AIGER、拓樸順序，計算電路統計 | 重用 ABC parser；沒有另行修改 `giaAiger.c` |
++| `mix()`、`input_word()`、`generate()` | seed、PI index、global word index 決定每個 uint64_t input word | 不使用 seed+rank；不同 rank 數／輸入分配方法仍生成相同測資 |
++| `scalar()` | 每個 bit 作為一個 pattern，逐 gate 使用 byte 值計算全部輸出 | 作為完整 correctness oracle，不只做 hash 抽樣 |
++| `mask_tail()` | 對最後 word 中超出 pattern_count 的 bits 清零 | 支援非 64 倍數 patterns |
++
++### A2. 新增 packed／AVX2／GROUPS kernel
++
++同檔案中的 `packed()`、`avx<G>()`、`select_kernel()`：
++
++- `packed()` 一次 uint64_t AND 計算 64 patterns；使用 `no-tree-vectorize` 區分 packed 與 SIMD baseline。
++- `avx<G>()` 用 AVX2 每向量處理 4 words；G=1／2／4／8 產生不同編譯期 specialization，包含 group block、剩餘完整向量與 scalar tail。
++- `select_kernel()` 依 `--simd`、`--groups` 選擇函式，檢查 AVX2 支援；沒有以全域 `-march=native` 編譯。
++- 反相 fanin 使用全 0／全 1 mask 進行 XOR；維持 AIG complemented-edge 語意。
++
++實際程式片段（摘錄；完整內容見第一批 diff）：
++
++```cpp
++// scalar(): 一個 bit／pattern
++v[g.id] = (v[g.a>>1] ^ (g.a&1)) & (v[g.b>>1] ^ (g.b&1));
++
++// packed(): 一個 uint64_t／64 patterns
++for (size_t w=0; w<n; ++w)
++    d[w] = (a[w]^ca) & (b[w]^cb);
++```
++
++這是新增兩條可選計算路徑，不是先修改 `giaSimBase.c` 再把其修改叫作 baseline。GROUPS=4／8 需要至少 16／32 words 才進入主要 group block；tile=8 時走 fallback AVX2 loop，不能宣稱當時 GROUPS=4 主 block 生效。
++
++### A3. 新增 tiling、persistent pthread pool 與 buffer recycling
++
++同檔案中的 `Worker`、`Pool`：
++
++| 函式 | 實際做法 |
++|---|---|
++| `Pool` constructor／`entry()` | 初始化時建立 pthreads；condition variable 等待 generation 改變；每輪 simulation 不重建 threads |
++| `Pool::run()` | 配置 local output，發布新工作，等待所有 workers 完成；單執行緒直接執行 |
++| `Pool::execute()` | static 連續 tile ranges，或用 atomic `fetch_add(thread_chunk)` 取得動態工作 |
++| `Pool::tile()` | 只配置當前 tile 的 `nodes × n` intermediate values，填 PI、依拓樸執行 gates，再寫回該 tile 的 outputs |
++| `Pool::tile()` recycling 分支 | 開啟時保留 vector capacity；關閉時每個 tile 後釋放 buffer |
++| `allowed_cpus()`、`bind_cpu()` | 取得原始允許的 CPU mask 並設定 pthread affinity |
++
++實際 buffer 索引是 `values[node_id * n + tile_word]`，其中 n 是該 tile 的有效 words，而不是全域 nWords。各 worker 的 buffer 由自己 resize／first-touch，彼此不共用 intermediate values。
++
++### A4. 新增 MPI 分配與執行路徑
++
++檔案：[src/mpi/mpi_main.cpp](../src/mpi/mpi_main.cpp)
++
++| 函式 | 實際新增內容 |
++|---|---|
++| `main()` | MPI_THREAD_FUNNELED 初始化；rank 0 讀 circuit；setup／warmup／repeats／完整 scalar verification；CPU_ONLY 編譯分支不連結 MPI |
++| `broadcast_array()`、`broadcast_circuit()` | 傳送 counts 與 POD arrays，沒有傳送 vector 物件／pointer；大型 array 分批 broadcast |
++| `rank_cpus()` | 在每台 node 的 shared communicator 收集 cpusets，分配互不重疊的 logical CPUs，拒絕不足的配置 |
++| `static_round()` | 各 rank 持有不同 word ranges；接收／重建 local inputs，呼叫同一 `Pool::run()`，再收集 local outputs |
++| `per_pi_transfer()` | 逐 PI Scatterv／逐 PO Gatherv；以不超過 INT_MAX 的 global windows 防止 count／displacement overflow |
++| `send_words()` | Dynamic payload 過大時切成多段 MPI_Send／Recv |
++| `dynamic_round()` | rank 0 dedicated master，worker REQUEST、master ASSIGN、worker RESULT、master TERMINATE；ANY_SOURCE 收結果，檢查 inflight metadata 與重複／遺漏 tiles |
++| `gather_json()`、`emit()`、`write_csv()` | rank 0 統一收集 telemetry 與寫檔，避免 ranks 同時寫相同 CSV |
++| `memory()`、`max_time()` | 每 rank RSS／PSS／peak RSS；整體時間取完整 elapsed 的 rank maximum |
++
++分配函式位於 CPU header：
++
++- `equal_partition()`：quotient／remainder prefix sum，避免 `nWords * rank` 乘法溢位，允許零 words rank。
++- `weighted_partition()`：以 tile 為單位，largest-remainder 分配後轉成連續 word ranges；最後不完整 tile 仍完整覆蓋。
++- `main()` 的 weighted 分支：不同 seed 的獨立 calibration、2 次 warmup + 5 次量測，以 Allgather 收集 throughput；hardware 權重則由 `--weights` 明示。
++
++### A5. 新增 communication 對照與 CLI 開關
++
++實際支援的控制項包括 `--simd`、`--groups`、`--tile-words`、MPI／thread schedule 與 chunk、layout、input distribution、communication API、metadata reuse 與 buffer recycling。
++
++- Rank-major：root 將各 rank 的 PI ranges pack 成連續 buffer，Scatterv；Gather 後 reorder 為 PO-major。
++- Per-PI：逐列傳送，省去 rank-major packing；大 count 時也作為 fallback。
++- Distributed generation：rank 以 global word index 自行生成 local input，省去可重建測資的 input scatter。
++- Metadata reuse：預設只初始化 broadcast 一次；關閉時每次 measured round 重新 broadcast。
++- Nonblocking：Iscatterv／Igatherv 後立即 Wait；沒有 double buffering 或 overlap。
++- Recycling 開關同時影響 thread-local 與 communication buffers；本次沒有完全隔離這兩種 allocation 的效益。
++
++### A6. 新增 benchmark runner 與測試
++
++檔案：[benchmarks/run_mpi_benchmark.py](../benchmarks/run_mpi_benchmark.py)
++
++- `cases()` 建立 fixed-resource、strong／weak scaling、crossover、scheduling、chunks、communication、reuse、GROUPS、tiling、ablation 與 CPU baseline 設定。
++- `available_cpus()` 在 WSL 暴露拓樸中選 8 個 logical CPUs；不是辨識實體 P／E cores。
++- `main()` 固定 seed 並隨機化設定順序，執行 CPU 或 mpirun，檢查 cpusets 不重疊、全部 correctness PASS，記錄 command／launcher wall／source SHA256。
++- `ingest()`、`append_csv()` 每完成一個設定，就追加 timing／memory／rank／thread／communication／correctness／hardware CSV；同時追加逐設定 Markdown。
++
++驗證程式另新增：
++
++| 檔案 | 實際驗證內容 |
++|---|---|
++| `benchmarks/test_mpi.py` | `fixture()` 產生小 AIG；`expected()` 以獨立 Python 公式驗證所有輸出 hash；42 種設定各 2 repeats + CPU-only |
++| `benchmarks/test_mpi_partition.cpp` | 1,152 個 weighted cases、接近 size_t 上限的 equal partition |
++| `benchmarks/mpi_environment_probe.cpp` | MPI／pthread／AVX2、65 patterns、零工作 rank 的環境 smoke test；不是效能測試 |
++| `benchmarks/check_mpi_environment.py` | 工具版本、CPU／NUMA、磁碟、RSS／PSS、繪圖輸出與 smoke logs |
++
++沒有為每個 kernel、GROUPS 或 schedule 各保存一份不同的 C++ source；它們是同一 backend 的 CLI／template 分支。各設定實際採用哪條路徑以 manifest／CSV 為準。
++
++## 階段 B：第二批 tile=8 真正改了什麼
++
++第二批 `single-node-20261208-tile8`：82 組設定、820 次 measured repeats。
++
++**兩批 `cpu_backend.hpp` 與 `mpi_main.cpp` 的 snapshot SHA256 完全相同。第二批沒有重寫 SIMD、pthread 或 MPI kernel。** 在三個有保存 snapshot 的 benchmark 核心檔案中，實際 source 修改只在 runner：
++
++```diff
+++ parser.add_argument('--tile-words', type=int, default=64, ...)
++- jobs = [job for job in jobs if job['experiment'] == args.experiment]
+++ selected = args.experiment.split(',')
+++ jobs = [job for job in jobs if job['experiment'] in selected]
++- 'tile_words': 64
+++ 'tile_words': args.tile_words
++```
++
++同時在 manifest 記錄 `default_tile_words`。上方是從真實 diff 節錄的重點，完整行與 context 見 [tile8_followup.patch](../results/mpi/changes/tile8_followup.patch)。
++
++實際執行參數：
++
++```bash
++python3 benchmarks/run_mpi_benchmark.py \
++  --run-id single-node-20261208-tile8 --tile-words 8 \
++  --experiment fixed_resources,strong_scaling_single_node,pattern_crossover,hierarchical_scheduling,groups,ablation
++```
++
++這是既有 tiling 實作的參數追查：將預設 tile 從 64 改為這批執行時的 8，減少 worker intermediate working set。沒有把程式內的 `Config::tile` 或 runner 的預設值永久改成 8；它們仍是 64。memory_tiling／without_tiling 等有明示 override 的設定仍採自己的 tile 值，不能把第二批所有 rows 都稱作 tile=8。
++
++## 階段 C：兩批量測結束後的實際修正
++
++以下變更不在兩批效能量測的核心 snapshot 內；只做對應 regression／artifact checks，沒有宣稱使用修正後 executable 重跑 2,050 次。
++
++| 檔案／函式 | 修改前 | 修改後 | 驗證與影響 |
++|---|---|---|---|
++| `cpu_backend.hpp::options()` | dynamic／guided 搭配 nonblocking 或 per-pi 仍可能接受參數，但 task path 固定使用 blocking rank-major | 不支援的組合立即報錯 | `test_mpi_delivery.py` 驗證拒絕；避免輸出與實際路徑不符 |
++| `mpi_main.cpp::check_node_memory()`、`main()` | 只有 per-rank 1,200 MiB 保守 cap | 新增每 node aggregate estimate，額外預留每 rank 64 MiB；不能超過 MemAvailable 65% | 在配置大型 buffer 前執行；新增 estimate telemetry；不是 kernel 加速 |
++| `mpi_main.cpp::main()` telemetry | `active_compute_workers` 實際寫入 configured compute slots | schema=2；分列 configured slots、實際有 tiles 的 threads、active ranks | 4 種 schedule 的 schema2 regression 通過；tiny workload 不再把空閒 workers 算成 active |
++| `collect_mpi_results.py::main()` | summary 延用舊 raw 的欄位語意 | 從 `thread_stats.csv` 的 tiles 推導 `actual_busy_threads_median`，另存 configured 值 | 原始 CSV／JSONL 保留；只有 derived summaries 修正語意 |
++| `build_mpi.sh` | 固定 g++／mpicxx，且只找 `/usr/include/nlohmann/json.hpp` | 支援 CXX／MPICXX／JSON_INCLUDE，透過 compiler 檢查 header | 改善叢集 module／非系統 include 使用方式；不是效能證據 |
++| `collect_mpi_results.py::report()`、`plot_mpi_results.py` | 報告／圖表文案偏向單節點；scaling 只選 single-node 分組 | 增加 cluster 分組與文案處理 | 為未來實際叢集結果服務；未假稱已跑多節點 |
++
++這些核心差異可直接讀 [post_measurement_fixes.patch](../results/mpi/changes/post_measurement_fixes.patch)。Telemetry 修正前後的實際關鍵行：
++
++```cpp
++row["configured_compute_workers"] = row["active_compute_workers"];
++size_t busy_threads = 0;
++for (auto& r : all)
++    for (auto& thread : r["thread_stats"])
++        if (thread["tiles"].get<size_t>()) ++busy_threads;
++row["active_compute_workers"] = busy_threads;
++```
++
++新增 `benchmarks/test_mpi_delivery.py` 驗證 schema2、實際工作 threads、尾端 pattern counts、unsupported combinations、oversized-memory rejection；`scripts/verify_mpi_delivery.py` 檢查 raw samples 數量、snapshot hashes、圖檔存在與跨設定／跨批次輸出身份一致。
++
++## 分析工具、建置與多節點腳本
++
++| 檔案 | 實際新增／修改內容 | 驗證狀態 |
++|---|---|---|
++| `benchmarks/collect_mpi_results.py` | 由 raw CSV 產生 summary、median／mean／stdev／IQR、scaling 指標，匯入 cluster JSONL | 已處理兩批本機資料 |
++| `benchmarks/plot_mpi_results.py` | 25 種圖表類型，輸出 PNG／SVG，缺資料標 Pending | 已產生兩批圖表 |
++| `benchmarks/write_mpi_final_report.py` | 合併兩批實驗報告與紀錄；本次再補入逐階段實際修改 | 已重新產生紀錄；不執行 benchmark |
++| `scripts/build_mpi.sh` | 同一 main 分別用 g++／CPU_ONLY 和 mpicxx 建置兩個 binary | 已編譯與執行 |
++| `scripts/mpi_single_node.sh` | build → correctness → benchmark → collect → plot | 其中各步驟已在本機執行 |
++| `scripts/mpi_multi_node.sh`、`mpi_scalability.sbatch` | allocation／plugin／資源檢查，node hardware probe，strong／weak 與 scheduling，rank 0 寫檔，sacct 紀錄 | 語法與無 allocation 拒絕測試；未在真實叢集執行 |
++| `scripts/run_mpi_{static,hybrid,dynamic,weighted,strong_scaling,weak_scaling,memory,all}.sh` | 將指定 suite 傳入共用 multi-node script | wrapper 語法檢查；不是八套不同 kernel |
++| `scripts/mpi_hostfile.sh` | 無 SLURM 時以 hostfile／SSH／shared path 啟動 mpirun | 語法檢查；未跨主機實測 |
++| `scripts/validate_mpi.sh` | shell／Python syntax、partition tests、allocation guard | 已通過 |
++| `.gitignore` | 允許指定 MPI／CPU Markdown 文件納入版本管理，排除外部 EPFL checkout 與 probe binary | 檔案狀態檢查 |
++| `depends.sh` | 先前依 README build 時調整 CRLF→LF | 發生於 MPI 工作之前，不列為 MPI optimization |
++
++## 本次補紀錄本身的修改
++
++- 新增本文件與 `benchmarks/document_mpi_changes.py`，以 snapshots 生成實際 diffs／inventory／hash 驗證。
++- 更新 `benchmarks/write_mpi_final_report.py`，讓兩批 `Implementation Changes` 不再使用同一段泛稱，並保留量測後修正區段；提供 `--log-only`，可只重建實驗紀錄。
++- 更新 `MPI_EXPERIMENT_LOG.md` 與 `MPI_OPTIMIZATION.md` 的修改導覽。
++- 這一輪不修改 CPU／MPI 算法、benchmark 原始 CSV、JSONL 或 snapshots，也不重跑效能實驗。
++
++重建程式差異與紀錄：
++
++```bash
++python3 benchmarks/write_mpi_final_report.py --log-only
++python3 benchmarks/document_mpi_changes.py
++```
+--- /dev/null
++++ b/docs/MPI_OPTIMIZATION.md
+@@ -0,0 +1,139 @@
++# MPI Optimization
++
++逐檔、逐函式的實際新增／修改與 before/after diff，見 [MPI_IMPLEMENTATION_CHANGES.md](MPI_IMPLEMENTATION_CHANGES.md)。兩批量測之間 CPU／MPI 核心相同，tile=8 follow-up 只修改 runner 的參數控制；量測後修正另行列出，不混作當時的效能版本。
++
++## 實作範圍
++
++原 checkout 為 Berkeley ABC，沒有獨立的 CPU benchmark backend。本次新增 `include/mpi/cpu_backend.hpp`，使用既有 `Mini_AigerRead()` 讀取 binary AIGER，並參考 `giaSimBase.c` 的 AND／complement 語意與 node-major layout。ABC 原本的 CPU implementations 與 GPU 相關程式未修改。
++
++實驗程式為 `src/mpi/mpi_main.cpp`：使用 `CPU_ONLY` 編譯時完全不連結 MPI，作為 single-thread／pthread baseline；一般編譯則提供 MPI／Hybrid。兩者共用完全相同的 local kernel 與 pthread pool。
++
++## 共用 CPU Backend
++
++- Scalar：`scalar()` 逐 pattern／gate 求值，作為完整 oracle；輸出不是只抽樣或比較 hash。
++- Bit packing：一個 uint64_t 同時計算 64 patterns，`packed()` 禁止 compiler 自動 vectorization，作為可區分的 packed baseline。
++- SIMD：`avx<G>()` 以 AVX2 每向量處理 4 words；GROUPS=1／2／4／8 為編譯期 specialization，先讀入獨立 SIMD groups 再計算／寫回，包含尾端 scalar cleanup。使用 function target，沒有全域 `-march=native`。
++- Pattern tiling：每個 worker 只持有 `nodes × tile_words` intermediate buffer，gate 依拓樸順序遍歷。
++- pthread：`Pool` 在 rank 初始化時建立 workers，各次 simulation／MPI task 重用。支援 contiguous static 與 atomic dynamic queue；只有主 thread 呼叫 MPI。
++- Buffer recycling：可關閉以測量每個 tile 釋放 buffer 的影響；預設保留 capacity。thread 自己 resize／first-touch 本身的 intermediate buffer。
++- CPU binding：`rank_cpus()` 先在 shared-node communicator 收集各 rank 原始 cpuset，再分配互不重疊的 CPUs；worker 綁定自己的 CPU。超過可用資源則中止，不 oversubscribe。
++
++核心運算：
++
++```cpp
++// Scalar concept: once per pattern
++v[g.id] = (v[g.a >> 1] ^ (g.a & 1)) & (v[g.b >> 1] ^ (g.b & 1));
++
++// Packed concept: 64 patterns per word; SIMD extends this word loop
++dst[w] = (a[w] ^ complement_mask_a) & (b[w] ^ complement_mask_b);
++```
++
++## 各 MPI 版本
++
++| 版本 | Motivation／Previous Bottleneck | Strategy／Modified Functions | 狀態 |
++|---|---|---|---|
++| M0 | 建立可比較且不帶 MPI runtime 的 baseline | `scalar`、`packed`、`avx<G>`、`Pool`；CPU_ONLY binary | 已實測 scalar／packed／SIMD／pthread、MPI 1 rank |
++| M1 | 單機無法跨 process 分配 patterns | `equal_partition`、`broadcast_circuit`、`static_round` | 已實測 |
++| M2.1 | 避免每次傳送相同 circuit | 初始化 broadcast；`--metadata-reuse 0` 可重傳作對照 | 已實測 |
++| M2.2 | 重複 allocation 與 pack buffers | `Buffers` 重用 input／output／send／receive；`--buffer-recycling` | 已實測 |
++| M2.3 | Centralized generation／scatter 可能成為瓶頸 | `input_word(seed, pi, global_word)`；rank 可重建固定身份輸入 | 已實測；只適用可重建輸入 |
++| M2.4 | Node-major ranges 不連續 | rank-major pack/unpack vs per-PI Scatter／per-PO Gather | 兩種已實測；derived datatype Pending |
++| M3 | 在 rank 內使用多 CPU | `Pool::run`、`rank_cpus`；MPI_THREAD_FUNNELED | 已實測 |
++| M4 | 均分在不同速度 ranks 可能不平衡 | 獨立 calibration + Allgather；`weighted_partition` largest remainder | 同機已實測；真實異質節點 Pending |
++| M5.1 | 動態取得 tiles 降低尾端不平衡 | `dynamic_round` dedicated master，ANY_SOURCE，REQUEST／ASSIGN／RESULT／TERMINATE | 已實測 |
++| M5.2 | Dedicated master 保留資源未做計算 | Computing master | 未實作／未測 |
++| M5.3 | 固定 chunks 的通訊／尾端折衷 | guided chunk 依 remaining tiles 縮小 | Guided 已測；throughput-aware Pending |
++| M6 | 跨 rank 與 rank 內兩層分配 | static／weighted／dynamic × pthread static／dynamic | 已實測；另含 hardware／guided |
++| M7.1 | 比較 nonblocking collective API 開銷 | Iscatterv／Igatherv + 立即 Wait | 已實測；不能宣稱 overlap |
++| M7.2 | 以雙緩衝重疊資料傳輸與計算 | Double buffering／progress | 未實作／未測 |
++| M8 | NUMA locality | cpuset binding／worker first-touch 已做 | Remote NUMA comparison 不適用單 domain |
++
++## Data Distribution 與 Communication Pattern
++
++Circuit 是 POD gate array（id、fanin literals）及 PI IDs／PO literals，沒有傳送 vector 物件或內部指標。Rank 0 parse 後廣播，預設整個 invocation 只做一次。
++
++M1 equal partition 使用 quotient／remainder prefix sum，避免 `nWords * rank` overflow；每個 word 恰好一次。Weighted 使用完整 tile 做 largest-remainder 分配，最後一個 tile 可不完整；連續區間加總必等於 total words。
++
++Rank-major layout 將每個 rank 的所有 PI word ranges pack 成連續傳輸區，Scatterv 後各 rank 內仍是 PI-major；輸出 Gather 後再 reorder 回 PO-major。Per-PI 方法直接逐個 PI／PO 傳送，無需 rank-major temporary buffer。
++
++Count／displacement 若不能以 int 表示，static transfer 退回 per-PI windowed transfer，每個 global window 不超過 INT_MAX。Circuit broadcast 與 dynamic payload 也分批；uint64_t 使用 MPI_UINT64_T。
++
++Dynamic 任務包含 task_id／start_word／word_count／tile_count。Master 檢查回傳 metadata 與 inflight task 一致，並用 seen tiles 檢查遺漏／重複。所有 worker 都收到 TERMINATE；rank 多於 tiles 的情況已驗證。
++
++```mermaid
++flowchart LR
++    R0[Rank 0 parse and broadcast circuit] --> S[Pack input ranges]
++    S --> A[Rank 0 words range]
++    S --> B[Rank 1 words range]
++    S --> C[Other rank ranges or zero work]
++    A --> G[Gather output and reorder]
++    B --> G
++    C --> G
++    G --> V[Full scalar comparison]
++```
++
++```mermaid
++flowchart TD
++    MPI[MPI rank: local pattern range] --> Pool[Persistent pthread pool]
++    Pool --> T0[Worker 0: private tiled buffer]
++    Pool --> T1[Worker 1: private tiled buffer]
++    Pool --> TN[Other workers]
++    T0 --> K[Shared read-only circuit / same SIMD kernel]
++    T1 --> K
++    TN --> K
++```
++
++```mermaid
++sequenceDiagram
++    participant Master as Rank 0 dedicated master
++    participant Worker as Worker rank
++    Worker->>Master: REQUEST
++    Master->>Worker: ASSIGN task metadata and optional input
++    Worker->>Worker: pthread local simulation
++    Worker->>Master: RESULT metadata and packed outputs
++    Worker->>Master: REQUEST next work
++    Master->>Worker: TERMINATE when queue is empty
++```
++
++```mermaid
++flowchart LR
++    C[Independent calibration data] --> T[Local measured throughput]
++    T --> A[Allgather weights]
++    A --> L[Largest remainder tile allocation]
++    L --> P[Contiguous ranges]
++    P --> S[Same static scatter / simulate / gather]
++```
++
++```mermaid
++flowchart LR
++    P[Pending design only] --> B0[Buffer A: batch k compute]
++    P --> B1[Buffer B: batch k plus 1 receive]
++    B0 --> W[Wait / test requests before buffer reuse]
++    B1 --> W
++```
++
++最後一張圖是尚未實作的設計示意，沒有對應的 overlap benchmark 數據。
++
++## Complexity 與 Memory Layout
++
++令 G=gate count、N=node count、I=PI count、O=PO count、W=packed words、T=tile words、H=threads/rank、R=ranks。
++
++- Scalar oracle：time O(G×64W)，working bytes O(N+(I+O)W)。
++- Packed local compute：time O(G×W_local)；SIMD 減少 instruction 數，沒有改變漸近複雜度。
++- Tiled intermediate：O(N×T×H)，無需每個 rank 配置 N×W global intermediates。
++- Local input/output：O((I+O)×W_local)；rank 0 的 centralized input／output／oracle 仍為 O((I+O)W)。
++- Rank-major temporary buffers：root 額外 O((I+O)W)；per-PI layout 可省去這些 buffers。
++- Circuit replication：aggregate O(R×G) metadata。
++- Dynamic tasks 數量約 ceil(ceil(W/T)/chunk)，每個 task 帶固定 metadata 及需要的 input/output。
++
++## Correctness 與實驗證據
++
++`benchmarks/test_mpi.py` 包含反相 fanin、反相 output、constant 0／1、不同 GROUPS／tile／layout／input generation／recycling／collective API，以及 1／63／64／65／129／1089 patterns。42 個 MPI 設定各跑兩次，加上 CPU-only，通過獨立 Python formula/hash oracle。程式內則完整逐 word 比對 scalar output。
++
++`benchmarks/test_mpi_partition.cpp` 通過 1,152 個 weighted partition cases，以及接近 size_t 上限的 equal-partition overflow checks。
++
++正式數據與性能分析見 [MPI_BENCHMARK_REPORT.md](MPI_BENCHMARK_REPORT.md)，逐設定記錄見 results/mpi/logs 各批次 EXPERIMENT_LOG.md。未測的機制不以示意圖、API 名稱或理論推論替代數據。
++
++## Limitations
++
++本次只有 WSL 單節點，CPU 頻率／主機背景負載／虛擬化與記憶體壓力會影響短時間量測。固定 seed、固定 cpuset、隨機化設定順序及重複量測不能完全消除系統噪音。沒有測到 NIC bytes、cache misses 或實體 big／little 差異。
+--- /dev/null
++++ b/docs/MPI_REPRODUCIBILITY.md
+@@ -0,0 +1,131 @@
++# MPI Reproducibility Guide
++
++## 環境與依賴
++
++Linux／WSL，C++17 compiler、pthread、MPI C++ wrapper（實際使用 MPI C API）、nlohmann JSON headers，以及 Python 3／NumPy／Matplotlib。Ubuntu 可安裝：
++
++目前 backend 以 x86_64／GCC-compatible compiler 為目標；packed 是不要求 AVX2 的 x86 baseline，不代表同一 executable 可跨 ARM／x86 執行。叢集可用 CXX／MPICXX 指定 compiler wrapper，JSON_INCLUDE 指向含 nlohmann/ 的 include 目錄。
++
++```bash
++sudo apt-get update
++sudo apt-get install build-essential openmpi-bin libopenmpi-dev nlohmann-json3-dev python3-numpy python3-matplotlib numactl
++```
++
++在叢集上優先使用管理員提供的 compiler／MPI modules，所有節點需相容的 executable／MPI libraries。不要把 WSL binary 直接視為叢集可用 binary；請在目標環境重新編譯。
++
++EPFL checkout：
++
++```bash
++git clone --depth 1 https://github.com/lsils/benchmarks.git benchmarks/epfl
++git -C benchmarks/epfl rev-parse HEAD
++```
++
++本次 EPFL commit 為 `82d8cc6910419298e713a46644ed59fd3df53038`；ABC commit 為 `4669be7aff551411bb05fe724389300818625205`。新增實驗程式未 commit；每批 manifest 保存 source SHA256。
++
++## 建置與驗證
++
++在 repository root 執行：
++
++```bash
++bash scripts/build_mpi.sh
++bash scripts/validate_mpi.sh
++python3 benchmarks/check_mpi_environment.py
++python3 benchmarks/test_mpi.py --out "results/mpi/correctness/$(date -u +%Y%m%dT%H%M%SZ)"
++```
++
++產物：`build/mpi/benchmark_cpu`（不連結 MPI）、`build/mpi/benchmark_mpi`。建置不改原本 ABC Makefile，也不需重新建置 libabc.a。
++
++## CLI 範例
++
++```bash
++mpirun --bind-to none --nooversubscribe -np 4 ./build/mpi/benchmark_mpi \
++  --circuit benchmarks/epfl/arithmetic/multiplier.aig \
++  --patterns 65536 --threads 2 --simd avx2 --groups 4 --tile-words 8 \
++  --mpi-schedule static --mpi-chunk 4 --thread-schedule dynamic --thread-chunk 1 \
++  --communication blocking --layout rank-major --input-distribution centralized \
++  --buffer-recycling 1 --metadata-reuse 1 --warmup 3 --repeat 10 --seed 42 --verify \
++  --csv results/mpi/manual/timing.csv --json results/mpi/manual/samples.jsonl
++```
++
++`--mpi-schedule`：static／hardware／weighted／dynamic／guided。Hardware 另需 `--weights 1,1,1,1` 等明示權重（每 rank 一個）；weighted 自行做獨立 calibration。Dynamic／guided 需要至少兩個 ranks，rank 0 是 dedicated master。
++
++`--simd`：scalar／packed／avx2；AVX2 先做 runtime ISA 檢查，異質 cluster 未確認共同 ISA 時請使用 packed。GROUPS：1／2／4／8。Layout：rank-major／per-pi；communication：blocking／nonblocking（後者立即 Wait，沒有 overlap）。Input distribution：centralized／distributed（後者只有可重建 random input 語意）。
++
++`--verify` 對全部輸出與 scalar oracle 比對；oracle／校正／warmup 都在 request timing 外。不要把沒有 `--verify` 的結果與本次驗證過的 peak RSS 視為相同記憶體條件。
++
++目前 dynamic／guided 僅支援 blocking rank-major task payload；不支援的 communication／layout 組合會拒絕執行。程式會在配置大型 buffers 前檢查每 rank 的保守 1,200 MiB cap，以及每個 shared-memory node aggregate estimate 不超過當下 MemAvailable 的 65%。這是保守的 Linux 視角預估，不能保證主機背景工作或 WSL 主機記憶體壓力永遠不變。
++
++## 單節點完整實驗
++
++```bash
++bash scripts/mpi_single_node.sh
++```
++
++此 suite 需要至少 8 個可用 logical CPUs，會選擇每個 WSL 暴露 core 的一個 CPU，記錄 cpuset 並檢查各 ranks 不重疊。不足八個 CPUs 時請使用 CLI 自訂較小配置。
++
++只重現特定組別與 tile：
++
++```bash
++python3 benchmarks/run_mpi_benchmark.py --run-id my-new-run --tile-words 8 \
++  --experiment fixed_resources,strong_scaling_single_node,pattern_crossover
++python3 benchmarks/collect_mpi_results.py --run-id my-new-run
++python3 benchmarks/plot_mpi_results.py --run-id my-new-run
++```
++
++run-id 需全新，避免覆蓋完成的 raw results。各批保存 raw CSV、每次 invocation 的 JSONL、command／launcher_wall、hardware、source SHA256、以及逐設定 Markdown log。亂數 seed=42、預設 warmup=3／repeat=10。
++
++## SLURM 多節點
++
++先在實際叢集確認：
++
++```bash
++sinfo -o '%P %a %l %D %c %m %f'
++srun --mpi=list
++mpicxx --showme:version
++```
++
++確認你可用的 partition／account／nodes，以及 MPI plugin 與編譯器相容性。以下 `<partition>`／`<account>` 需替換成真實值，沒有假定 big／little／mixed 已存在。
++
++從 repository root 提交（整個 checkout、binary、circuits、results 需位於所有節點可存取的共同路徑）：
++
++```bash
++bash scripts/build_mpi.sh
++sbatch --partition=<partition> --account=<account> \
++  --nodes=2 --ntasks-per-node=1 --cpus-per-task=4 \
++  --export=ALL,SUITE=all,MPI_PLUGIN=pmix,SIMD=packed,TILE_WORDS=8 \
++  scripts/mpi_scalability.sbatch
++```
++
++如果叢集不需要 account，省略 `--account`。將 pmix 換成 `srun --mpi=list` 所支援且與該 MPI runtime 相容的值；腳本會檢查列表，但實際 plugin ABI 相容性仍需在叢集 smoke run 確認。
++
++在既有 allocation 裡也可執行：
++
++```bash
++bash scripts/run_mpi_strong_scaling.sh
++bash scripts/run_mpi_weak_scaling.sh
++bash scripts/run_mpi_dynamic.sh
++bash scripts/run_mpi_weighted.sh
++```
++
++其他 wrappers：run_mpi_static／hybrid／memory／all.sh。每次 invocation 產生新批次；若要做 rank／thread grid，分別提交符合配置的 allocation，維持相同總 CPU 資源比較。修改 THREADS_PER_RANK／RANKS_PER_NODE 不得超過 allocation。
++
++環境變數：CIRCUIT、PATTERNS、PATTERNS_PER_RANK、THREADS_PER_RANK、RANKS_PER_NODE、SIMD、GROUPS_COUNT、TILE_WORDS、MPI_CHUNK_SIZE、THREAD_CHUNK_SIZE、THREAD_SCHEDULE、INPUT_DISTRIBUTION、COMMUNICATION_LAYOUT、COMMUNICATION_METHOD、BUFFER_RECYCLING、METADATA_REUSE、WARMUP、REPEAT。
++
++big／little／mixed：以實際 partition 名稱分別提交同一腳本，保持資源及 kernel 相同；腳本記錄每個節點 CPU model／ISA／hostname，不以 partition 名稱推定硬體。Hardware weights 需另外明示來源，calibration weighted 不需要預知測試 throughput。
++
++所有 rank 的 telemetry 由 rank 0 統一寫入，避免 CSV 同時寫入。腳本記錄 SLURM_JOB_ID／NODELIST／allocation、MPI rank affinity 與 sacct；job 執行中取得的 accounting 可能未完成，job 結束後應再查詢一次。
++
++## 沒有 SLURM 的多節點
++
++需先確認 SSH、hostname resolution、MPI 版本、shared path、可用 slots 與使用資源授權：
++
++```bash
++HOSTFILE=/shared/hosts RANKS=4 THREADS_PER_RANK=2 SIMD=packed \
++  bash scripts/mpi_hostfile.sh
++```
++
++Hostfile 的 slots 與 threads/rank 必須符合實際可用 CPUs。程式會在每台主機的 local communicator 分配不重疊 cpusets；仍需操作者提供正確的叢集 allocation／容器 cpuset，不能用未限制的 hostfile 取得他人 CPUs。
++
++## 尚未在真實叢集驗證
++
++本次只做 shell syntax 與「無 allocation 必須拒絕執行」測試。未在真實 SLURM／多節點執行；因此不能保證特定叢集的 module、PMIx plugin 或 filesystem 設定已可用。多節點數據與 heterogeneous plots 目前 Pending。
+--- /dev/null
++++ b/docs/REPRODUCIBILITY.md
+@@ -0,0 +1,5 @@
++# Reproducibility
++
++原本 ABC 的建置與範例仍依 repository [README](../README.md)。本次獨立 CPU／MPI 實驗的安裝、編譯、驗證、單節點 suite、SLURM 與 hostfile 執行步驟見 [MPI_REPRODUCIBILITY.md](MPI_REPRODUCIBILITY.md)。
++
++每批使用新的 run-id 保存資料，manifest 記錄實際 command、git commit、source SHA256、EPFL commit、CPU mask、warmup／repeat 與外部 launcher time。所有圖表由 raw data 經 collector／plot script 產生，未實測項目標示 Pending。
+--- /dev/null
++++ b/scripts/build_mpi.sh
+@@ -0,0 +1,16 @@
++#!/usr/bin/env bash
++set -euo pipefail
++cd "$(dirname "$0")/.."
++mkdir -p build/mpi
++compiler="${CXX:-g++}"
++mpi_compiler="${MPICXX:-mpicxx}"
++command -v "$mpi_compiler" >/dev/null || { echo 'Load/install MPI compiler/runtime first.' >&2; exit 1; }
++json_flags=()
++if [[ -n "${JSON_INCLUDE:-}" ]]; then json_flags+=(-I "$JSON_INCLUDE"); fi
++if ! printf '#include <nlohmann/json.hpp>\n' | "$compiler" "${json_flags[@]}" -x c++ -fsyntax-only -; then
++  echo 'Install nlohmann-json3-dev or set JSON_INCLUDE to the directory containing nlohmann/.' >&2; exit 1
++fi
++# No -march=native: AVX2 functions use runtime-checked per-function targets.
++flags=(-std=c++17 -O3 -g0 -pthread -Wall -Wextra -Wno-unused-function -Wno-unused-but-set-variable -Wno-unused-result -Iinclude -Isrc)
++"$compiler" "${flags[@]}" "${json_flags[@]}" -DCPU_ONLY src/mpi/mpi_main.cpp -o build/mpi/benchmark_cpu
++"$mpi_compiler" "${flags[@]}" "${json_flags[@]}" src/mpi/mpi_main.cpp -o build/mpi/benchmark_mpi
+--- /dev/null
++++ b/scripts/mpi_hostfile.sh
+@@ -0,0 +1,24 @@
++#!/usr/bin/env bash
++# Alternative for clusters without SLURM; SSH and a shared checkout are required.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++: "${HOSTFILE:?Set HOSTFILE to an actual Open MPI hostfile with available slots}"
++: "${RANKS:?Set total MPI ranks within the granted resources}"
++: "${THREADS_PER_RANK:?Set threads within each rank allocation}"
++[[ -z "${SLURM_JOB_ID:-}" ]] || { echo 'Use the srun script within SLURM allocations.' >&2; exit 1; }
++stamp="$(date -u +%Y%m%dT%H%M%SZ)-hostfile"
++raw="results/mpi/raw/$stamp"; logs="results/mpi/logs/$stamp"
++mkdir -p "$raw" "$logs"
++export AIG_RUN_ID="$stamp" AIG_GIT_COMMIT="$(git rev-parse HEAD)"
++cp "$HOSTFILE" "$logs/hostfile.txt"
++mpirun --hostfile "$HOSTFILE" --nooversubscribe --bind-to none --map-by slot \
++  --wdir "$PWD" -np "$RANKS" ./build/mpi/benchmark_mpi \
++  --circuit "${CIRCUIT:-benchmarks/epfl/arithmetic/multiplier.aig}" \
++  --patterns "${PATTERNS:-65536}" --threads "$THREADS_PER_RANK" \
++  --simd "${SIMD:-packed}" --groups "${GROUPS_COUNT:-4}" \
++  --tile-words "${TILE_WORDS:-64}" --mpi-schedule "${MPI_SCHEDULE:-static}" \
++  --mpi-chunk "${MPI_CHUNK_SIZE:-4}" --thread-schedule dynamic \
++  --warmup "${WARMUP:-3}" --repeat "${REPEAT:-10}" --seed 42 --verify \
++  --csv "$raw/timing-direct.csv" --json "$logs/$stamp.jsonl" "$@"
++python3 benchmarks/collect_mpi_results.py --run-id "$stamp" --import-logs
++python3 benchmarks/plot_mpi_results.py --run-id "$stamp"
+--- /dev/null
++++ b/scripts/mpi_multi_node.sh
+@@ -0,0 +1,79 @@
++#!/usr/bin/env bash
++# Run inside an allocation. Builds must be completed on the cluster beforehand.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++: "${SLURM_JOB_ID:?Requires a real SLURM allocation; do not run on login nodes}"
++: "${SLURM_JOB_NUM_NODES:?Missing allocation size}"
++command -v srun >/dev/null
++test -x build/mpi/benchmark_mpi || { echo 'Run bash scripts/build_mpi.sh on the cluster first.' >&2; exit 1; }
++suite="${1:-strong}"
++case "$suite" in strong|weak|static|hybrid|dynamic|weighted|memory|all) ;; *) echo 'Unknown suite' >&2; exit 1;; esac
++plugin="${MPI_PLUGIN:-pmix}"
++plugin_list="$(srun --mpi=list 2>&1)"
++printf '%s\n' "$plugin_list"
++grep -Fq "$plugin" <<< "$plugin_list" || { echo 'Requested MPI plugin unavailable; set MPI_PLUGIN for this cluster.' >&2; exit 1; }
++threads="${THREADS_PER_RANK:-${SLURM_CPUS_PER_TASK:-1}}"
++rpn="${RANKS_PER_NODE:-1}"
++allocated_tasks="${SLURM_NTASKS:?SLURM_NTASKS is required}"
++if (( threads > ${SLURM_CPUS_PER_TASK:-1} || threads < 1 || rpn < 1 )); then echo 'Invalid threads/ranks for allocation' >&2; exit 1; fi
++simd="${SIMD:-packed}" # Safe common ISA by default; set avx2 only after checking all nodes.
++circuit="${CIRCUIT:-benchmarks/epfl/arithmetic/multiplier.aig}"
++test -f "$circuit" || { echo "Missing circuit: $circuit" >&2; exit 1; }
++stamp="${AIG_BATCH_ID:-$(date -u +%Y%m%dT%H%M%SZ)-job${SLURM_JOB_ID}}"
++raw="results/mpi/raw/$stamp"; logs="results/mpi/logs/$stamp"
++mkdir -p "$raw" "$logs"
++export AIG_GIT_COMMIT="$(git rev-parse HEAD)"
++{
++  date -u; printf 'job=%s nodes=%s nodelist=%s plugin=%s\n' "$SLURM_JOB_ID" "$SLURM_JOB_NUM_NODES" "$SLURM_NODELIST" "$plugin"
++  printf 'ranks_per_node=%s threads_per_rank=%s simd=%s\n' "$rpn" "$threads" "$simd"
++  scontrol show job "$SLURM_JOB_ID"
++  ompi_info --version
++  printf '%s\n' "$plugin_list"
++} > "$logs/allocation.log" 2>&1
++# Probe actual model/ISA/memory on each allocated node, not partition names.
++srun --mpi="$plugin" --nodes="$SLURM_JOB_NUM_NODES" --ntasks="$SLURM_JOB_NUM_NODES" --ntasks-per-node=1 --cpus-per-task=1 \
++  bash -c 'hostname; lscpu; free -h; grep Cpus_allowed_list /proc/self/status' > "$logs/nodes.log" 2>&1
++if [[ "$simd" == avx2 ]]; then
++  srun --mpi="$plugin" --nodes="$SLURM_JOB_NUM_NODES" --ntasks="$SLURM_JOB_NUM_NODES" --ntasks-per-node=1 --cpus-per-task=1 \
++    bash -c 'grep -qm1 -w avx2 /proc/cpuinfo' || { echo 'AVX2 not supported on all nodes' >&2; exit 1; }
++fi
++run_case() {
++  local nodes="$1" schedule="$2" patterns="$3" label="$4"
++  local ranks=$((nodes*rpn))
++  if (( nodes > SLURM_JOB_NUM_NODES || ranks > allocated_tasks )); then echo "Configuration exceeds allocation: $nodes nodes/$ranks ranks" >&2; exit 1; fi
++  if [[ "$schedule" == dynamic || "$schedule" == guided ]] && (( ranks < 2 )); then echo "Skipping dedicated-master $ranks-rank configuration"; return; fi
++  export AIG_RUN_ID="${stamp}-${label}-N${nodes}-R${ranks}-T${threads}"
++  local extra=()
++  if [[ "$schedule" == hardware ]]; then
++    : "${HARDWARE_WEIGHTS:?Set one explicit positive weight per rank; record its hardware source}"
++    extra+=(--weights "$HARDWARE_WEIGHTS")
++  fi
++  srun --mpi="$plugin" --nodes="$nodes" --ntasks="$ranks" --ntasks-per-node="$rpn" \
++    --cpus-per-task="$threads" --cpu-bind=cores --distribution=block:block --kill-on-bad-exit=1 \
++    ./build/mpi/benchmark_mpi --circuit "$circuit" --patterns "$patterns" \
++    --threads "$threads" --simd "$simd" --groups "${GROUPS_COUNT:-4}" \
++    --tile-words "${TILE_WORDS:-64}" --mpi-schedule "$schedule" \
++    --mpi-chunk "${MPI_CHUNK_SIZE:-4}" --thread-schedule "${THREAD_SCHEDULE:-dynamic}" \
++    --thread-chunk "${THREAD_CHUNK_SIZE:-1}" --input-distribution "${INPUT_DISTRIBUTION:-centralized}" \
++    --layout "${COMMUNICATION_LAYOUT:-rank-major}" --communication "${COMMUNICATION_METHOD:-blocking}" \
++    --buffer-recycling "${BUFFER_RECYCLING:-1}" --metadata-reuse "${METADATA_REUSE:-1}" \
++    --warmup "${WARMUP:-3}" --repeat "${REPEAT:-10}" --seed 42 --verify \
++    --csv "$raw/timing-direct.csv" --json "$logs/${AIG_RUN_ID}.jsonl" "${extra[@]}"
++}
++if [[ "$suite" == strong || "$suite" == weak || "$suite" == all ]]; then
++  for ((nodes=1; nodes<=SLURM_JOB_NUM_NODES; nodes*=2)); do
++    [[ "$suite" == weak ]] || run_case "$nodes" static "${PATTERNS:-65536}" strong
++    [[ "$suite" == strong ]] || run_case "$nodes" static "$(( ${PATTERNS_PER_RANK:-16384} * nodes * rpn ))" weak
++  done
++fi
++if [[ "$suite" != strong && "$suite" != weak ]]; then
++  schedules="static"
++  case "$suite" in dynamic) schedules='dynamic guided';; weighted) schedules='static weighted';; all) schedules='static weighted dynamic guided';; esac
++  for schedule in $schedules; do run_case "$SLURM_JOB_NUM_NODES" "$schedule" "${PATTERNS:-65536}" "$suite-$schedule"; done
++fi
++python3 benchmarks/collect_mpi_results.py --run-id "$stamp" --import-logs
++python3 benchmarks/plot_mpi_results.py --run-id "$stamp"
++if command -v sacct >/dev/null; then
++  sacct -j "$SLURM_JOB_ID" --format=JobID,NodeList,AllocCPUS,Elapsed,MaxRSS,MaxVMSize,State > "$logs/slurm-accounting.log"
++fi
++echo "Results: $raw (job still running: final SLURM accounting may need a later query)"
+--- /dev/null
++++ b/scripts/mpi_scalability.sbatch
+@@ -0,0 +1,11 @@
++#!/usr/bin/env bash
++#SBATCH --job-name=aig-mpi
++#SBATCH --nodes=2
++#SBATCH --ntasks-per-node=1
++#SBATCH --cpus-per-task=4
++#SBATCH --time=00:30:00
++#SBATCH --output=aig-mpi-%j.log
++# No partition/account is guessed: set them with sbatch arguments.
++set -euo pipefail
++cd "${SLURM_SUBMIT_DIR:?Submit from the repository root}"
++bash scripts/mpi_multi_node.sh "${SUITE:-strong}"
+--- /dev/null
++++ b/scripts/mpi_single_node.sh
+@@ -0,0 +1,9 @@
++#!/usr/bin/env bash
++set -euo pipefail
++cd "$(dirname "$0")/.."
++bash scripts/build_mpi.sh
++stamp="$(date -u +%Y%m%dT%H%M%SZ)"
++python3 benchmarks/test_mpi.py --out "results/mpi/correctness/$stamp"
++python3 benchmarks/run_mpi_benchmark.py --run-id "$stamp" "$@"
++python3 benchmarks/collect_mpi_results.py --run-id "$stamp"
++python3 benchmarks/plot_mpi_results.py --run-id "$stamp"
+--- /dev/null
++++ b/scripts/run_mpi_all.sh
+@@ -0,0 +1,3 @@
++#!/usr/bin/env bash
++set -euo pipefail
++bash "$(dirname "$0")/mpi_multi_node.sh" all
+--- /dev/null
++++ b/scripts/run_mpi_dynamic.sh
+@@ -0,0 +1,3 @@
++#!/usr/bin/env bash
++set -euo pipefail
++bash "$(dirname "$0")/mpi_multi_node.sh" dynamic
+--- /dev/null
++++ b/scripts/run_mpi_hybrid.sh
+@@ -0,0 +1,3 @@
++#!/usr/bin/env bash
++set -euo pipefail
++bash "$(dirname "$0")/mpi_multi_node.sh" hybrid
+--- /dev/null
++++ b/scripts/run_mpi_memory.sh
+@@ -0,0 +1,4 @@
++#!/usr/bin/env bash
++set -euo pipefail
++# Set TILE_WORDS/BUFFER_RECYCLING; each invocation gets a unique batch directory.
++bash "$(dirname "$0")/mpi_multi_node.sh" memory
+--- /dev/null
++++ b/scripts/run_mpi_static.sh
+@@ -0,0 +1,3 @@
++#!/usr/bin/env bash
++set -euo pipefail
++bash "$(dirname "$0")/mpi_multi_node.sh" static
+--- /dev/null
++++ b/scripts/run_mpi_strong_scaling.sh
+@@ -0,0 +1,3 @@
++#!/usr/bin/env bash
++set -euo pipefail
++bash "$(dirname "$0")/mpi_multi_node.sh" strong
+--- /dev/null
++++ b/scripts/run_mpi_weak_scaling.sh
+@@ -0,0 +1,3 @@
++#!/usr/bin/env bash
++set -euo pipefail
++bash "$(dirname "$0")/mpi_multi_node.sh" weak
+--- /dev/null
++++ b/scripts/run_mpi_weighted.sh
+@@ -0,0 +1,3 @@
++#!/usr/bin/env bash
++set -euo pipefail
++bash "$(dirname "$0")/mpi_multi_node.sh" weighted
+--- /dev/null
++++ b/scripts/validate_mpi.sh
+@@ -0,0 +1,13 @@
++#!/usr/bin/env bash
++set -euo pipefail
++cd "$(dirname "$0")/.."
++for path in scripts/*mpi*.sh scripts/mpi_scalability.sbatch; do bash -n "$path"; done
++python3 -m py_compile benchmarks/check_mpi_environment.py benchmarks/test_mpi.py benchmarks/run_mpi_benchmark.py benchmarks/collect_mpi_results.py benchmarks/plot_mpi_results.py
++g++ -std=c++17 -O2 -pthread -Wno-unused-result -Iinclude -Isrc benchmarks/test_mpi_partition.cpp -o build/mpi/test_partition
++./build/mpi/test_partition
++# A SLURM script must reject execution without an allocation, before srun.
++if env -u SLURM_JOB_ID bash scripts/mpi_multi_node.sh strong > build/mpi/slurm-no-allocation.log 2>&1; then
++  echo 'SLURM allocation guard failed' >&2; exit 1
++fi
++grep -q 'Requires a real SLURM allocation' build/mpi/slurm-no-allocation.log
++echo 'Shell/Python syntax, partition tests and SLURM allocation guard: PASS'
+--- /dev/null
++++ b/scripts/verify_mpi_delivery.py
+@@ -0,0 +1,29 @@
++"""Final artifact audit; does not rerun performance benchmarks."""
++import csv
++import hashlib
++import json
++from pathlib import Path
++ROOT=Path(__file__).resolve().parents[1]
++for batch, expected in [('single-node-20261208-v1',1230),('single-node-20261208-tile8',820)]:
++    raw=ROOT/'results/mpi/raw'/batch
++    with (raw/'timing.csv').open() as stream: rows=list(csv.DictReader(stream))
++    assert len(rows)==expected and all(row['correctness']=='PASS' for row in rows)
++    manifest=json.loads((ROOT/'results/mpi/logs'/batch/'manifest.json').read_text())
++    assert all(row['verified'] for row in manifest['completed'])
++    for source,digest in manifest['source_sha256'].items():
++        archived=ROOT/'results/mpi/logs'/batch/'source_snapshot'/Path(source).name
++        assert hashlib.sha256(archived.read_bytes()).hexdigest()==digest,(batch,source)
++    for filename in ('memory','rank_stats','thread_stats','communication','correctness','hardware'):
++        assert (raw/(filename+'.csv')).stat().st_size>0
++    figures=ROOT/'results/mpi/figures'/batch
++    assert len(list(figures.glob('*.png')))==25 and len(list(figures.glob('*.svg')))==25
++    print(batch,expected,'measured samples, raw datasets, archived source hashes, figures: PASS')
++# Input identity must hold across rank/layout/kernel versions, independently of timing.
++hashes={}
++for path in (ROOT/'results/mpi/raw').glob('single-node-20261208-*/timing.csv'):
++    with path.open() as stream:
++        for row in csv.DictReader(stream):
++            key=(row['circuit'],row['pattern_count'],row['seed'])
++            hashes.setdefault(key,set()).add(row['output_hash'])
++assert all(len(values)==1 for values in hashes.values()),'Cross-configuration output mismatch'
++print('Cross-configuration and cross-batch output identities: PASS')

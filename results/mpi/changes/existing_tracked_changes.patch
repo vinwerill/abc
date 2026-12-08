@@ -1,0 +1,20 @@
+diff --git a/.gitignore b/.gitignore
+index fa3102f6d..4ab917d05 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -67,3 +67,15 @@ tags
+ /cmake
+ /cscope
+ abc.history
++
++# Keep experiment documentation; retain the existing exclusion for generated docs.
++!/docs/
++/docs/*
++!/docs/MPI_*.md
++!/docs/CPU_OPTIMIZATION.md
++!/docs/BENCHMARK_REPORT.md
++!/docs/REPRODUCIBILITY.md
++
++# External benchmark checkout and compiled environment probes are reproducible.
++/benchmarks/epfl/
++/results/mpi/preflight/*/mpi_environment_probe

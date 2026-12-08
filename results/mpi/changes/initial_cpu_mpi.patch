@@ -1,0 +1,899 @@
+--- /dev/null
++++ b/include/mpi/cpu_backend.hpp
+@@ -0,0 +1,297 @@
++#pragma once
++// Independent, tiled CPU backend. ABC MiniAIG is reused for binary AIGER I/O.
++// Gate semantics/layout follow giaSimBase.c, without changing ABC/GPU code.
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <cmath>
++#include <cstdint>
++#include <fstream>
++#include <immintrin.h>
++#include <limits>
++#include <numeric>
++#include <pthread.h>
++#include <sched.h>
++#include <stdexcept>
++#include <string>
++#include <vector>
++#include "misc/util/abc_namespaces.h"
++#include "aig/miniaig/miniaig.h"
++
++namespace aigbench {
++using Clock = std::chrono::steady_clock;
++inline double now() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
++struct Gate { uint32_t id, a, b; };
++static_assert(sizeof(Gate) == 3*sizeof(uint32_t));
++struct Circuit {
++    uint32_t nodes = 0, depth = 0, max_width = 0;
++    std::vector<uint32_t> pi, po;
++    std::vector<Gate> gates;
++    size_t bytes() const { return gates.capacity()*sizeof(Gate)+(pi.capacity()+po.capacity())*4; }
++};
++inline Circuit read_circuit(const std::string& path) {
++    std::ifstream file(path, std::ios::binary);
++    std::string magic; uint64_t m,i,l,o,a;
++    if (!(file >> magic >> m >> i >> l >> o >> a) || magic != "aig" || l || m != i+a)
++        throw std::runtime_error("Expected normalized combinational binary AIGER: " + path);
++    if (m > (uint64_t(INT32_MAX)-o-1)/2) throw std::runtime_error("Circuit exceeds MiniAIG int limits");
++    Mini_Aig_t* mini = Mini_AigerRead(const_cast<char*>(path.c_str()), 0);
++    if (!mini) throw std::runtime_error("Mini_AigerRead failed");
++    Circuit c; c.nodes = Mini_AigNodeNum(mini);
++    std::vector<uint32_t> levels(c.nodes), widths(1);
++    for (uint32_t id=1; id<c.nodes; ++id) {
++        if (Mini_AigNodeIsPi(mini,id)) c.pi.push_back(id);
++        else if (Mini_AigNodeIsPo(mini,id)) c.po.push_back(Mini_AigNodeFanin0(mini,id));
++        else {
++            Gate g{id, uint32_t(Mini_AigNodeFanin0(mini,id)), uint32_t(Mini_AigNodeFanin1(mini,id))};
++            if ((g.a>>1)>=id || (g.b>>1)>=id) throw std::runtime_error("Not topologically ordered");
++            c.gates.push_back(g);
++            uint32_t lev=levels[id]=1+std::max(levels[g.a>>1],levels[g.b>>1]);
++            c.depth=std::max(c.depth,lev);
++            if (widths.size()<=lev) widths.resize(lev+1);
++            c.max_width=std::max(c.max_width,++widths[lev]);
++        }
++    }
++    Mini_AigStop(mini);
++    return c;
++}
++inline uint64_t mix(uint64_t x) {
++    x+=UINT64_C(0x9e3779b97f4a7c15);
++    x=(x^(x>>30))*UINT64_C(0xbf58476d1ce4e5b9);
++    x=(x^(x>>27))*UINT64_C(0x94d049bb133111eb);
++    return x^(x>>31);
++}
++inline uint64_t input_word(uint64_t seed, size_t pi, size_t global_word) {
++    return mix(seed ^ mix(pi) ^ mix(global_word+UINT64_C(0x3141592653589793)));
++}
++inline void generate(std::vector<uint64_t>& in, size_t pis, size_t words, size_t start, uint64_t seed) {
++    in.resize(pis*words);
++    for(size_t p=0;p<pis;++p) for(size_t w=0;w<words;++w)
++        in[p*words+w]=input_word(seed,p,start+w);
++}
++inline void mask_tail(std::vector<uint64_t>& out, size_t pos, size_t words, uint64_t patterns) {
++    if (words && patterns%64) for(size_t p=0;p<pos;++p)
++        out[p*words+words-1] &= (UINT64_C(1)<<(patterns%64))-1;
++}
++// Independent scalar oracle: no word operations for gate evaluation.
++inline std::vector<uint64_t> scalar(const Circuit& c, const std::vector<uint64_t>& in, size_t words) {
++    std::vector<uint64_t> out(c.po.size()*words);
++    std::vector<uint8_t> v(c.nodes);
++    for(size_t w=0;w<words;++w) for(unsigned b=0;b<64;++b) {
++        for(size_t p=0;p<c.pi.size();++p) v[c.pi[p]]=(in[p*words+w]>>b)&1;
++        for(const auto& g:c.gates) v[g.id]=(v[g.a>>1] ^ (g.a&1)) & (v[g.b>>1] ^ (g.b&1));
++        for(size_t p=0;p<c.po.size();++p)
++            out[p*words+w] |= uint64_t(v[c.po[p]>>1] ^ (c.po[p]&1))<<b;
++    }
++    return out;
++}
++using Kernel = void(*)(uint64_t*,const uint64_t*,const uint64_t*,size_t,uint64_t,uint64_t);
++__attribute__((optimize("no-tree-vectorize"))) inline void packed(
++    uint64_t* d,const uint64_t* a,const uint64_t* b,size_t n,uint64_t ca,uint64_t cb) {
++    for(size_t w=0;w<n;++w) d[w]=(a[w]^ca)&(b[w]^cb);
++}
++template<int G> __attribute__((target("avx2"))) inline void avx(
++    uint64_t* d,const uint64_t* a,const uint64_t* b,size_t n,uint64_t ca,uint64_t cb) {
++    __m256i ma=_mm256_set1_epi64x(ca), mb=_mm256_set1_epi64x(cb);
++    size_t w=0;
++    for(;w+4*G<=n;w+=4*G) {
++        __m256i va[G], vb[G];
++        #pragma GCC unroll 8
++        for(int g=0;g<G;++g) {
++            va[g]=_mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(a+w+4*g)),ma);
++            vb[g]=_mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(b+w+4*g)),mb);
++        }
++        #pragma GCC unroll 8
++        for(int g=0;g<G;++g) _mm256_storeu_si256((__m256i*)(d+w+4*g),_mm256_and_si256(va[g],vb[g]));
++    }
++    for(;w+4<=n;w+=4) _mm256_storeu_si256((__m256i*)(d+w),_mm256_and_si256(
++        _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(a+w)),ma),
++        _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(b+w)),mb)));
++    for(;w<n;++w) d[w]=(a[w]^ca)&(b[w]^cb);
++}
++inline Kernel select_kernel(const std::string& simd,int groups) {
++    if(simd=="packed" || simd=="scalar") return packed;
++    if(simd!="avx2" || !__builtin_cpu_supports("avx2")) throw std::runtime_error("AVX2 unavailable; use --simd packed on common-ISA cluster");
++    switch(groups) { case 1:return avx<1>; case 2:return avx<2>; case 4:return avx<4>; case 8:return avx<8>; }
++    throw std::runtime_error("groups must be 1,2,4,8");
++}
++struct Config {
++    std::string circuit="i10.aig",simd="avx2",mpi_schedule="static",thread_schedule="dynamic";
++    std::string input_distribution="centralized",layout="rank-major",communication="blocking";
++    std::string csv,json,weights;
++    uint64_t patterns=65536,seed=42;
++    size_t tile=64,mpi_chunk=4,thread_chunk=1;
++    int threads=1,groups=4,warmup=3,repeat=10;
++    bool verify=false,recycle=true,metadata_reuse=true;
++};
++inline Config options(int argc,char** argv) {
++    Config c;
++    for(int i=1;i<argc;++i) {
++        std::string k=argv[i];
++        if(k=="--verify") { c.verify=true; continue; }
++        if(i+1==argc) throw std::runtime_error("Missing option value: "+k);
++        std::string v=argv[++i];
++        if(k=="--circuit") c.circuit=v;
++        else if(k=="--patterns") c.patterns=std::stoull(v);
++        else if(k=="--threads") c.threads=std::stoi(v);
++        else if(k=="--simd") c.simd=v;
++        else if(k=="--groups") c.groups=std::stoi(v);
++        else if(k=="--tile-words") c.tile=std::stoull(v);
++        else if(k=="--mpi-schedule") c.mpi_schedule=v;
++        else if(k=="--thread-schedule") c.thread_schedule=v;
++        else if(k=="--mpi-chunk") c.mpi_chunk=std::stoull(v);
++        else if(k=="--thread-chunk") c.thread_chunk=std::stoull(v);
++        else if(k=="--input-distribution") c.input_distribution=v;
++        else if(k=="--layout") c.layout=v;
++        else if(k=="--communication") c.communication=v;
++        else if(k=="--warmup") c.warmup=std::stoi(v);
++        else if(k=="--repeat") c.repeat=std::stoi(v);
++        else if(k=="--seed") c.seed=std::stoull(v);
++        else if(k=="--buffer-recycling") c.recycle=std::stoi(v)!=0;
++        else if(k=="--metadata-reuse") c.metadata_reuse=std::stoi(v)!=0;
++        else if(k=="--weights") c.weights=v;
++        else if(k=="--csv") c.csv=v;
++        else if(k=="--json") c.json=v;
++        else throw std::runtime_error("Unknown option: "+k);
++    }
++    if(!c.patterns || c.patterns>(UINT64_C(1)<<34) || c.threads<1 || c.threads>1024 || !c.tile || c.tile>(1U<<20) || !c.thread_chunk || c.thread_chunk>(1U<<20) || !c.mpi_chunk || c.mpi_chunk>(1U<<20) || c.repeat<1 || c.warmup<0)
++        throw std::runtime_error("Invalid sizes");
++    if(c.thread_schedule!="static" && c.thread_schedule!="dynamic") throw std::runtime_error("Bad thread schedule");
++    if(c.input_distribution!="centralized" && c.input_distribution!="distributed") throw std::runtime_error("Bad input distribution");
++    if(c.layout!="rank-major" && c.layout!="per-pi") throw std::runtime_error("Supported layouts: rank-major, per-pi");
++    if(c.communication!="blocking" && c.communication!="nonblocking") throw std::runtime_error("Supported communication: blocking, nonblocking (wait immediately; no overlap claim)");
++    if(c.mpi_schedule!="static" && c.mpi_schedule!="weighted" && c.mpi_schedule!="hardware" && c.mpi_schedule!="dynamic" && c.mpi_schedule!="guided") throw std::runtime_error("Bad MPI schedule");
++    select_kernel(c.simd,c.groups);
++    return c;
++}
++inline std::vector<int> allowed_cpus() {
++    cpu_set_t set; CPU_ZERO(&set);
++    if(sched_getaffinity(0,sizeof set,&set)) throw std::runtime_error("sched_getaffinity failed");
++    std::vector<int> ids;
++    for(int i=0;i<CPU_SETSIZE;++i) if(CPU_ISSET(i,&set)) ids.push_back(i);
++    return ids;
++}
++inline void bind_cpu(int cpu) {
++    cpu_set_t set; CPU_ZERO(&set); CPU_SET(cpu,&set);
++    if(pthread_setaffinity_np(pthread_self(),sizeof set,&set)) throw std::runtime_error("CPU binding failed");
++}
++struct Worker {
++    pthread_t handle{}; void* pool=nullptr; int id=0,cpu=-1;
++    std::vector<uint64_t> buffer;
++    size_t tiles=0; double elapsed=0;
++};
++class Pool {
++    const Circuit& circuit; Config config; Kernel kernel;
++    pthread_mutex_t mutex=PTHREAD_MUTEX_INITIALIZER;
++    pthread_cond_t ready=PTHREAD_COND_INITIALIZER,done=PTHREAD_COND_INITIALIZER;
++    std::vector<Worker> workers;
++    bool stop=false; size_t generation=0,finished=0;
++    std::atomic<size_t> next{0};
++    const std::vector<uint64_t>* input=nullptr;
++    std::vector<uint64_t>* output=nullptr;
++    size_t words=0,tiles=0;
++    void tile(Worker& w,size_t index) {
++        size_t start=index*config.tile,n=std::min(config.tile,words-start);
++        w.buffer.resize(size_t(circuit.nodes)*n);
++        uint64_t* values=w.buffer.data();
++        std::fill(values,values+n,0);
++        for(size_t p=0;p<circuit.pi.size();++p)
++            std::copy_n(input->data()+p*words+start,n,values+size_t(circuit.pi[p])*n);
++        if(config.simd=="scalar") {
++            std::vector<uint64_t> local(circuit.pi.size()*n);
++            for(size_t p=0;p<circuit.pi.size();++p) std::copy_n(input->data()+p*words+start,n,local.data()+p*n);
++            auto result=scalar(circuit,local,n);
++            for(size_t p=0;p<circuit.po.size();++p) std::copy_n(result.data()+p*n,n,output->data()+p*words+start);
++        } else {
++            for(const auto& g:circuit.gates) kernel(values+size_t(g.id)*n,values+size_t(g.a>>1)*n,values+size_t(g.b>>1)*n,n,
++                uint64_t(0)-uint64_t(g.a&1),uint64_t(0)-uint64_t(g.b&1));
++            for(size_t p=0;p<circuit.po.size();++p) {
++                uint32_t lit=circuit.po[p]; uint64_t mask=uint64_t(0)-uint64_t(lit&1);
++                for(size_t k=0;k<n;++k) (*output)[p*words+start+k]=values[size_t(lit>>1)*n+k]^mask;
++            }
++        }
++        ++w.tiles;
++        if(!config.recycle) std::vector<uint64_t>().swap(w.buffer);
++    }
++    void execute(Worker& w) {
++        double start=now();
++        if(config.thread_schedule=="static") {
++            size_t n=tiles/workers.size(),rem=tiles%workers.size();
++            size_t first=n*w.id+std::min<size_t>(w.id,rem),last=first+n+(size_t(w.id)<rem);
++            for(size_t t=first;t<last;++t) tile(w,t);
++        } else for(;;) {
++            size_t first=next.fetch_add(config.thread_chunk);
++            if(first>=tiles) break;
++            for(size_t t=first;t<std::min(tiles,first+config.thread_chunk);++t) tile(w,t);
++        }
++        w.elapsed+=now()-start;
++    }
++    static void* entry(void* arg) {
++        auto& w=*static_cast<Worker*>(arg); auto& p=*static_cast<Pool*>(w.pool);
++        try { bind_cpu(w.cpu); } catch(...) { std::terminate(); }
++        size_t seen=0;
++        pthread_mutex_lock(&p.mutex);
++        for(;;) {
++            while(!p.stop && seen==p.generation) pthread_cond_wait(&p.ready,&p.mutex);
++            if(p.stop) break;
++            seen=p.generation; pthread_mutex_unlock(&p.mutex);
++            p.execute(w);
++            pthread_mutex_lock(&p.mutex);
++            if(++p.finished==p.workers.size()) pthread_cond_signal(&p.done);
++        }
++        pthread_mutex_unlock(&p.mutex); return nullptr;
++    }
++public:
++    Pool(const Circuit& c,const Config& cfg,const std::vector<int>& cpus):circuit(c),config(cfg),kernel(select_kernel(cfg.simd,cfg.groups)),workers(cfg.threads) {
++        if(cpus.size()<workers.size()) throw std::runtime_error("Insufficient allowed CPUs");
++        for(size_t t=0;t<workers.size();++t) {
++            auto& w=workers[t];w.id=t;w.cpu=cpus[t];w.pool=this;
++            if(workers.size()>1 && pthread_create(&w.handle,nullptr,entry,&w)) throw std::runtime_error("pthread_create failed");
++        }
++        if(workers.size()==1) bind_cpu(workers[0].cpu);
++    }
++    ~Pool() {
++        if(workers.size()>1) {
++            pthread_mutex_lock(&mutex);stop=true;pthread_cond_broadcast(&ready);pthread_mutex_unlock(&mutex);
++            for(auto& w:workers) pthread_join(w.handle,nullptr);
++        }
++        pthread_cond_destroy(&ready);pthread_cond_destroy(&done);pthread_mutex_destroy(&mutex);
++    }
++    void reset_stats() { for(auto& w:workers) {w.tiles=0;w.elapsed=0;} }
++    void run(const std::vector<uint64_t>& in,std::vector<uint64_t>& out,size_t nw) {
++        out.resize(circuit.po.size()*nw);
++        if(!nw) return;
++        input=&in;output=&out;words=nw;tiles=(nw+config.tile-1)/config.tile;
++        next=0;
++        if(workers.size()==1) {execute(workers[0]);return;}
++        pthread_mutex_lock(&mutex);finished=0;++generation;pthread_cond_broadcast(&ready);
++        while(finished<workers.size()) pthread_cond_wait(&done,&mutex);
++        pthread_mutex_unlock(&mutex);
++    }
++    size_t bytes() const {size_t n=0;for(auto& w:workers)n+=w.buffer.capacity()*8;return n;}
++    const std::vector<Worker>& stats() const {return workers;}
++};
++// Overflow-safe contiguous equal partition, including zero-work ranks.
++inline std::vector<size_t> equal_partition(size_t n,int ranks) {
++    std::vector<size_t> edges(ranks+1);
++    for(int r=0;r<ranks;++r) edges[r+1]=edges[r]+n/ranks+(size_t(r)<n%ranks);
++    return edges;
++}
++inline std::vector<size_t> weighted_partition(size_t words,size_t tile,const std::vector<double>& weights) {
++    size_t tiles=words/tile+(words%tile!=0),ranks=weights.size();
++    double sum=std::accumulate(weights.begin(),weights.end(),0.0);
++    if(!(sum>0) || !std::isfinite(sum)) throw std::runtime_error("Invalid weights");
++    std::vector<size_t> counts(ranks),order(ranks);std::vector<double> fractions(ranks);
++    size_t assigned=0;
++    for(size_t r=0;r<ranks;++r) {
++        if(!(weights[r]>0) || !std::isfinite(weights[r])) throw std::runtime_error("Invalid weight");
++        double desired=tiles*weights[r]/sum;counts[r]=size_t(std::floor(desired));fractions[r]=desired-counts[r];assigned+=counts[r];order[r]=r;
++    }
++    if(assigned>tiles || tiles-assigned>ranks) throw std::runtime_error("Weight rounding overflow");
++    std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b){return fractions[a]>fractions[b];});
++    for(size_t k=0;k<tiles-assigned;++k) ++counts[order[k]];
++    std::vector<size_t> edges(ranks+1);size_t acc=0;
++    for(size_t r=0;r<ranks;++r) {acc+=counts[r];edges[r+1]=acc>=tiles?words:acc*tile;}
++    return edges;
++}
++}
+--- /dev/null
++++ b/src/mpi/mpi_main.cpp
+@@ -0,0 +1,373 @@
++#include "mpi/cpu_backend.hpp"
++#include <nlohmann/json.hpp>
++#include <filesystem>
++#include <iomanip>
++#include <iostream>
++#include <sstream>
++#include <sys/resource.h>
++#include <unistd.h>
++#ifndef CPU_ONLY
++#include <mpi.h>
++#endif
++using namespace aigbench;
++using Json=nlohmann::json;
++namespace fs=std::filesystem;
++int rank_id=0,world=1;
++double wall() {
++#ifndef CPU_ONLY
++    return MPI_Wtime();
++#else
++    return now();
++#endif
++}
++void barrier() {
++#ifndef CPU_ONLY
++    MPI_Barrier(MPI_COMM_WORLD);
++#endif
++}
++double max_time(double x) {
++#ifndef CPU_ONLY
++    double result;MPI_Allreduce(&x,&result,1,MPI_DOUBLE,MPI_MAX,MPI_COMM_WORLD);return result;
++#else
++    return x;
++#endif
++}
++std::string env(const char* name) {const char* s=getenv(name);return s?s:"";}
++std::string cpu_model() {
++    std::ifstream in("/proc/cpuinfo");std::string s;
++    while(std::getline(in,s)) if(s.rfind("model name",0)==0)return s.substr(s.find(':')+2);
++    return "unknown";
++}
++Json memory() {
++    struct rusage ru{};getrusage(RUSAGE_SELF,&ru);
++    Json j={{"peak_rss_mib",ru.ru_maxrss/1024.0},{"current_rss_mib",0.0},{"pss_mib",nullptr}};
++    std::ifstream status("/proc/self/status");std::string line;
++    while(std::getline(status,line)) if(line.rfind("VmRSS:",0)==0) j["current_rss_mib"]=std::stod(line.substr(6))/1024;
++    std::ifstream rollup("/proc/self/smaps_rollup");
++    while(std::getline(rollup,line)) if(line.rfind("Pss:",0)==0) j["pss_mib"]=std::stod(line.substr(4))/1024;
++    return j;
++}
++void write_csv(const std::string& path,const Json& row) {
++    if(path.empty())return;
++    if(fs::path(path).has_parent_path())fs::create_directories(fs::path(path).parent_path());
++    bool exists=fs::exists(path)&&fs::file_size(path);
++    std::ofstream out(path,std::ios::app);
++    if(!out)throw std::runtime_error("Cannot write CSV");
++    auto escaped=[](std::string s){std::string r="\"";for(char ch:s){if(ch=='\"')r+='\"';r+=ch;}return r+'\"';};
++    if(!exists){bool first=true;for(auto it=row.begin();it!=row.end();++it){if(!first)out<<',';first=false;out<<escaped(it.key());}out<<'\n';}
++    bool first=true;for(auto it=row.begin();it!=row.end();++it){if(!first)out<<',';first=false;out<<escaped(it.value().is_string()?it.value().get<std::string>():it.value().dump());}out<<'\n';
++}
++void emit(const Config& cfg,const Json& j) {
++    if(cfg.json.empty())std::cout<<j.dump()<<std::endl;
++    else {
++        if(fs::path(cfg.json).has_parent_path())fs::create_directories(fs::path(cfg.json).parent_path());
++        std::ofstream stream(cfg.json,std::ios::app);if(!stream)throw std::runtime_error("Cannot write JSONL");stream<<j.dump()<<'\n';
++    }
++    Json row=j;row.erase("rank_stats");write_csv(cfg.csv,row);
++}
++#ifndef CPU_ONLY
++template<class T> void broadcast_array(T* data,size_t n,MPI_Datatype type) {
++    while(n){int k=int(std::min<size_t>(n,INT32_MAX));MPI_Bcast(data,k,type,0,MPI_COMM_WORLD);data+=k;n-=k;}
++}
++void broadcast_circuit(Circuit& c) {
++    uint64_t m[6]={c.nodes,c.depth,c.max_width,c.pi.size(),c.po.size(),c.gates.size()};
++    MPI_Bcast(m,6,MPI_UINT64_T,0,MPI_COMM_WORLD);
++    c.nodes=m[0];c.depth=m[1];c.max_width=m[2];c.pi.resize(m[3]);c.po.resize(m[4]);c.gates.resize(m[5]);
++    broadcast_array(c.pi.data(),c.pi.size(),MPI_UINT32_T);
++    broadcast_array(c.po.data(),c.po.size(),MPI_UINT32_T);
++    broadcast_array(reinterpret_cast<uint32_t*>(c.gates.data()),3*c.gates.size(),MPI_UINT32_T);
++}
++// Allocate disjoint logical CPUs on each node, respecting each task's initial
++// cpuset. Smallest masks are assigned first (SLURM disjoint masks also work).
++std::vector<int> rank_cpus(int threads) {
++    auto allowed=allowed_cpus();
++    MPI_Comm local;MPI_Comm_split_type(MPI_COMM_WORLD,MPI_COMM_TYPE_SHARED,0,MPI_INFO_NULL,&local);
++    int lr,ls;MPI_Comm_rank(local,&lr);MPI_Comm_size(local,&ls);
++    std::vector<int> mask(CPU_SETSIZE),all(CPU_SETSIZE*ls);
++    for(int c:allowed)mask[c]=1;
++    MPI_Allgather(mask.data(),CPU_SETSIZE,MPI_INT,all.data(),CPU_SETSIZE,MPI_INT,local);
++    std::vector<int> order(ls);std::iota(order.begin(),order.end(),0);
++    std::stable_sort(order.begin(),order.end(),[&](int a,int b){return std::accumulate(all.begin()+a*CPU_SETSIZE,all.begin()+(a+1)*CPU_SETSIZE,0)<std::accumulate(all.begin()+b*CPU_SETSIZE,all.begin()+(b+1)*CPU_SETSIZE,0);});
++    std::vector<int> used(CPU_SETSIZE),chosen;
++    for(int r:order) {
++        int assigned=0;
++        for(int c=0;c<CPU_SETSIZE && assigned<threads;++c)if(all[r*CPU_SETSIZE+c]&&!used[c]){used[c]=1;++assigned;if(r==lr)chosen.push_back(c);}
++        if(assigned<threads)throw std::runtime_error("Disjoint CPU allocation unavailable; reduce ranks/threads or correct binding");
++    }
++    MPI_Comm_free(&local);bind_cpu(chosen[0]);return chosen;
++}
++std::vector<Json> gather_json(const Json& local) {
++    std::string text=local.dump();if(text.size()>INT32_MAX)throw std::runtime_error("Rank telemetry too large");
++    int len=text.size();std::vector<int> lens(world),disp(world);
++    MPI_Gather(&len,1,MPI_INT,lens.data(),1,MPI_INT,0,MPI_COMM_WORLD);
++    size_t total=0;
++    if(!rank_id)for(int r=0;r<world;++r){if(total+size_t(lens[r])>INT32_MAX)throw std::runtime_error("Telemetry too large");disp[r]=total;total+=lens[r];}
++    std::vector<char> buffer(total);
++    MPI_Gatherv(text.data(),len,MPI_CHAR,buffer.data(),lens.data(),disp.data(),MPI_CHAR,0,MPI_COMM_WORLD);
++    std::vector<Json> result;
++    if(!rank_id)for(int r=0;r<world;++r)result.push_back(Json::parse(std::string(buffer.data()+disp[r],lens[r])));
++    return result;
++}
++#else
++void broadcast_circuit(Circuit&) {}
++std::vector<int> rank_cpus(int threads) {auto ids=allowed_cpus();if(int(ids.size())<threads)throw std::runtime_error("Oversubscription");ids.resize(threads);bind_cpu(ids[0]);return ids;}
++std::vector<Json> gather_json(const Json& local) {return {local};}
++#endif
++struct Phase {
++    double input=0,packing=0,scatter=0,compute=0,gather=0,reorder=0,scheduling=0,wait=0,broadcast=0;
++    size_t words=0,tiles=0,tasks=0,logical_bytes=0,messages=0,tail_padding=0;
++};
++// All per-PI windows have <= INT_MAX elements, so counts/displacements cannot
++// overflow even when the full node-major allocation is larger than INT_MAX.
++#ifndef CPU_ONLY
++void per_pi_transfer(bool scatter,size_t rows,size_t words,const std::vector<size_t>& edges,
++                     std::vector<uint64_t>& global,std::vector<uint64_t>& local,bool nonblocking) {
++    size_t local_words=edges[rank_id+1]-edges[rank_id];
++    std::vector<int> counts(world),disp(world);
++    for(size_t p=0;p<rows;++p) for(size_t base=0;base<words;) {
++        size_t end=base+std::min<size_t>(words-base,INT32_MAX),mine=0,offset=0;
++        for(int r=0;r<world;++r){size_t a=std::max(base,edges[r]),b=std::min(end,edges[r+1]);counts[r]=b>a?b-a:0;disp[r]=counts[r]?a-base:0;}
++        mine=counts[rank_id];if(mine)offset=std::max(base,edges[rank_id])-edges[rank_id];
++        uint64_t* lp=mine?local.data()+p*local_words+offset:nullptr;
++        uint64_t* gp=rank_id?nullptr:global.data()+p*words+base;
++        MPI_Request req;
++        if(scatter) {
++            if(nonblocking)MPI_Iscatterv(gp,counts.data(),disp.data(),MPI_UINT64_T,lp,mine,MPI_UINT64_T,0,MPI_COMM_WORLD,&req);
++            else MPI_Scatterv(gp,counts.data(),disp.data(),MPI_UINT64_T,lp,mine,MPI_UINT64_T,0,MPI_COMM_WORLD);
++        }else {
++            if(nonblocking)MPI_Igatherv(lp,mine,MPI_UINT64_T,gp,counts.data(),disp.data(),MPI_UINT64_T,0,MPI_COMM_WORLD,&req);
++            else MPI_Gatherv(lp,mine,MPI_UINT64_T,gp,counts.data(),disp.data(),MPI_UINT64_T,0,MPI_COMM_WORLD);
++        }
++        if(nonblocking)MPI_Wait(&req,MPI_STATUS_IGNORE);
++        base=end;
++    }
++}
++void send_words(uint64_t* p,size_t n,int peer,int tag,bool send) {
++    while(n){int k=std::min<size_t>(n,INT32_MAX);if(send)MPI_Send(p,k,MPI_UINT64_T,peer,tag,MPI_COMM_WORLD);else MPI_Recv(p,k,MPI_UINT64_T,peer,tag,MPI_COMM_WORLD,MPI_STATUS_IGNORE);p+=k;n-=k;}
++}
++#endif
++struct Buffers {std::vector<uint64_t> input,output,send,receive;size_t bytes()const{return 8*(input.capacity()+output.capacity()+send.capacity()+receive.capacity());}};
++void static_round(const Circuit& c,const Config& cfg,Pool& pool,const std::vector<size_t>& edges,
++                  const std::vector<uint64_t>& global_input,std::vector<uint64_t>& output,Buffers& buf,Phase& t) {
++    size_t words=edges.back(),n=edges[rank_id+1]-edges[rank_id];
++    t.words=n;t.tiles=(n+cfg.tile-1)/cfg.tile;t.tasks=t.tiles;
++    double tick=wall();buf.input.resize(c.pi.size()*n);buf.output.resize(c.po.size()*n);
++    if(cfg.input_distribution=="distributed")generate(buf.input,c.pi.size(),n,edges[rank_id],cfg.seed);
++    t.input+=wall()-tick;
++#ifndef CPU_ONLY
++    bool packed_layout=cfg.layout=="rank-major" && words*std::max(c.pi.size(),c.po.size())<=INT32_MAX;
++    std::vector<int> counts(world),disp(world);
++    auto prepare=[&](size_t rows){size_t off=0;for(int r=0;r<world;++r){counts[r]=(edges[r+1]-edges[r])*rows;disp[r]=off;off+=counts[r];}};
++    if(cfg.input_distribution=="centralized") {
++        if(packed_layout) {
++            tick=wall();prepare(c.pi.size());
++            if(!rank_id){buf.send.resize(global_input.size());for(int r=0;r<world;++r){size_t nw=edges[r+1]-edges[r];for(size_t p=0;p<c.pi.size();++p)std::copy_n(global_input.data()+p*words+edges[r],nw,buf.send.data()+disp[r]+p*nw);}}
++            t.packing+=wall()-tick;tick=wall();
++            if(cfg.communication=="nonblocking"){MPI_Request req;MPI_Iscatterv(buf.send.data(),counts.data(),disp.data(),MPI_UINT64_T,buf.input.data(),buf.input.size(),MPI_UINT64_T,0,MPI_COMM_WORLD,&req);MPI_Wait(&req,MPI_STATUS_IGNORE);}
++            else MPI_Scatterv(buf.send.data(),counts.data(),disp.data(),MPI_UINT64_T,buf.input.data(),buf.input.size(),MPI_UINT64_T,0,MPI_COMM_WORLD);
++        } else {tick=wall();per_pi_transfer(true,c.pi.size(),words,edges,const_cast<std::vector<uint64_t>&>(global_input),buf.input,cfg.communication=="nonblocking");}
++        t.scatter+=wall()-tick;
++    }
++#else
++    if(cfg.input_distribution=="centralized")buf.input=global_input;
++#endif
++    tick=wall();pool.run(buf.input,buf.output,n);t.compute+=wall()-tick;
++#ifndef CPU_ONLY
++    tick=wall();
++    if(packed_layout) {
++        prepare(c.po.size());if(!rank_id)buf.receive.resize(c.po.size()*words);
++        if(cfg.communication=="nonblocking"){MPI_Request req;MPI_Igatherv(buf.output.data(),buf.output.size(),MPI_UINT64_T,buf.receive.data(),counts.data(),disp.data(),MPI_UINT64_T,0,MPI_COMM_WORLD,&req);MPI_Wait(&req,MPI_STATUS_IGNORE);}
++        else MPI_Gatherv(buf.output.data(),buf.output.size(),MPI_UINT64_T,buf.receive.data(),counts.data(),disp.data(),MPI_UINT64_T,0,MPI_COMM_WORLD);
++        t.gather+=wall()-tick;tick=wall();
++        if(!rank_id){output.resize(c.po.size()*words);for(int r=0;r<world;++r){size_t nw=edges[r+1]-edges[r];for(size_t p=0;p<c.po.size();++p)std::copy_n(buf.receive.data()+disp[r]+p*nw,nw,output.data()+p*words+edges[r]);}}
++        t.reorder+=wall()-tick;
++    } else {if(!rank_id)output.resize(c.po.size()*words);per_pi_transfer(false,c.po.size(),words,edges,output,buf.output,cfg.communication=="nonblocking");t.gather+=wall()-tick;}
++    if(!rank_id)t.logical_bytes=(words-n)*(c.po.size()+(cfg.input_distribution=="centralized"?c.pi.size():0))*8;
++#else
++    output=buf.output;
++#endif
++}
++void dynamic_round(const Circuit& c,const Config& cfg,Pool& pool,size_t words,const std::vector<uint64_t>& global_input,
++                   std::vector<uint64_t>& output,Buffers& buf,Phase& t) {
++#ifdef CPU_ONLY
++    (void)c;(void)cfg;(void)pool;(void)words;(void)global_input;(void)output;(void)buf;(void)t;
++    throw std::runtime_error("Dynamic MPI requires MPI binary and >=2 ranks");
++#else
++    if(world<2)throw std::runtime_error("Dedicated master requires at least 2 ranks");
++    // Four explicit tags. REQUEST is the worker's work request; RESULT carries
++    // [task_id,start_word,word_count,tile_count], then packed output payload.
++    constexpr int REQUEST=10,ASSIGN=11,RESULT=12,TERMINATE=13;
++    const size_t total_tiles=(words+cfg.tile-1)/cfg.tile;
++    if(!rank_id) {
++        output.assign(c.po.size()*words,0);size_t next=0,finished_workers=0,completed=0;
++        std::vector<std::vector<uint64_t>> inflight(world);
++        std::vector<uint8_t> seen(total_tiles);
++        while(finished_workers<size_t(world-1)) {
++            double tick=wall();MPI_Status status;uint64_t meta[4]={};
++            MPI_Recv(meta,4,MPI_UINT64_T,MPI_ANY_SOURCE,MPI_ANY_TAG,MPI_COMM_WORLD,&status);
++            t.wait+=wall()-tick;++t.messages;int source=status.MPI_SOURCE;
++            tick=wall();
++            if(status.MPI_TAG==RESULT) {
++                if(inflight[source].size()!=4 || !std::equal(meta,meta+4,inflight[source].begin()))throw std::runtime_error("Unexpected/duplicate task result");
++                size_t start=meta[1],n=meta[2];buf.receive.resize(c.po.size()*n);
++                double receive=wall();send_words(buf.receive.data(),buf.receive.size(),source,RESULT,false);t.gather+=wall()-receive;
++                for(size_t p=0;p<c.po.size();++p)std::copy_n(buf.receive.data()+p*n,n,output.data()+p*words+start);
++                for(size_t tile=start/cfg.tile;tile<start/cfg.tile+meta[3];++tile){if(tile>=seen.size() || seen[tile])throw std::runtime_error("Duplicate tile");seen[tile]=1;++completed;}
++                inflight[source].clear();t.logical_bytes+=buf.receive.size()*8;t.messages+=(buf.receive.size()+INT32_MAX-1)/INT32_MAX;
++            } else if(status.MPI_TAG!=REQUEST)throw std::runtime_error("Unexpected scheduling tag");
++            // RESULT is followed by a new REQUEST, so task assignment only
++            // occurs after REQUEST; no blocking wait for a specific worker.
++            if(status.MPI_TAG==REQUEST) {
++                if(next==total_tiles){MPI_Send(meta,4,MPI_UINT64_T,source,TERMINATE,MPI_COMM_WORLD);++finished_workers;++t.messages;}
++                else {
++                    size_t chunk=cfg.mpi_chunk;
++                    if(cfg.mpi_schedule=="guided")chunk=std::max<size_t>(1,std::min(cfg.mpi_chunk,(total_tiles-next+2*(world-1)-1)/(2*(world-1))));
++                    size_t tiles=std::min(chunk,total_tiles-next),start=next*cfg.tile,n=std::min(words-start,tiles*cfg.tile);
++                    meta[0]=next;meta[1]=start;meta[2]=n;meta[3]=tiles;inflight[source].assign(meta,meta+4);next+=tiles;++t.tasks;
++                    MPI_Send(meta,4,MPI_UINT64_T,source,ASSIGN,MPI_COMM_WORLD);++t.messages;
++                    if(cfg.input_distribution=="centralized") {
++                        buf.send.resize(c.pi.size()*n);
++                        for(size_t p=0;p<c.pi.size();++p)std::copy_n(global_input.data()+p*words+start,n,buf.send.data()+p*n);
++                        double transfer=wall();send_words(buf.send.data(),buf.send.size(),source,ASSIGN,true);t.scatter+=wall()-transfer;
++                        t.logical_bytes+=buf.send.size()*8;t.messages+=(buf.send.size()+INT32_MAX-1)/INT32_MAX;
++                    }
++                }
++            }
++            t.scheduling+=wall()-tick;
++        }
++        if(completed!=total_tiles)throw std::runtime_error("Missing task results");
++        t.logical_bytes+=(t.tasks*3+2*(world-1))*32;
++    } else {
++        for(;;) {
++            uint64_t meta[4]={};double tick=wall();MPI_Send(meta,4,MPI_UINT64_T,0,REQUEST,MPI_COMM_WORLD);
++            MPI_Status status;MPI_Recv(meta,4,MPI_UINT64_T,0,MPI_ANY_TAG,MPI_COMM_WORLD,&status);t.wait+=wall()-tick;
++            if(status.MPI_TAG==TERMINATE)break;
++            if(status.MPI_TAG!=ASSIGN)throw std::runtime_error("Expected assignment");
++            size_t start=meta[1],n=meta[2];buf.input.resize(c.pi.size()*n);
++            tick=wall();
++            if(cfg.input_distribution=="distributed"){generate(buf.input,c.pi.size(),n,start,cfg.seed);t.input+=wall()-tick;}
++            else {send_words(buf.input.data(),buf.input.size(),0,ASSIGN,false);t.scatter+=wall()-tick;}
++            tick=wall();pool.run(buf.input,buf.output,n);t.compute+=wall()-tick;t.words+=n;t.tiles+=meta[3];++t.tasks;
++            if(start+n==words && cfg.patterns%64)t.tail_padding=64-cfg.patterns%64;
++            tick=wall();MPI_Send(meta,4,MPI_UINT64_T,0,RESULT,MPI_COMM_WORLD);send_words(buf.output.data(),buf.output.size(),0,RESULT,true);t.gather+=wall()-tick;
++        }
++    }
++#endif
++}
++int main(int argc,char** argv) {
++    try {
++        Config cfg=options(argc,argv);double init_start=now();int provided=0;
++#ifndef CPU_ONLY
++        MPI_Init_thread(&argc,&argv,MPI_THREAD_FUNNELED,&provided);
++        MPI_Comm_rank(MPI_COMM_WORLD,&rank_id);MPI_Comm_size(MPI_COMM_WORLD,&world);
++        if(provided<MPI_THREAD_FUNNELED)throw std::runtime_error("MPI_THREAD_FUNNELED unavailable");
++#else
++        if(cfg.mpi_schedule!="static")throw std::runtime_error("CPU baseline uses static outer partition");
++#endif
++        double init_ms=(now()-init_start)*1000;
++        auto cpus=rank_cpus(cfg.threads);
++        double parse_start=wall();Circuit circuit;
++        if(!rank_id)circuit=read_circuit(cfg.circuit);
++        double parse_ms=(wall()-parse_start)*1000;
++        double bt=wall();broadcast_circuit(circuit);double initial_broadcast=max_time(wall()-bt)*1000;
++        size_t words=cfg.patterns/64+(cfg.patterns%64!=0);
++        const bool dynamic=cfg.mpi_schedule=="dynamic"||cfg.mpi_schedule=="guided";
++        // Conservative per-rank safety cap. Root's full input/output/reference
++        // allocations are included; non-root intermediates remain tiled.
++        uint64_t estimate=uint64_t(circuit.nodes)*std::min(cfg.tile,words)*8*cfg.threads;
++        estimate+=uint64_t(circuit.pi.size()+circuit.po.size())*words*16;
++        if(!rank_id)estimate+=uint64_t(circuit.pi.size()+circuit.po.size()*3)*words*16;
++        if(estimate>UINT64_C(1200)*1024*1024)throw std::runtime_error("Estimated rank buffers exceed conservative 1200 MiB cap; reduce tile/patterns/threads");
++        Pool pool(circuit,cfg,cpus);Buffers buf;
++        std::vector<double> weights(world,1.0),rates(world,0);
++        double calibration=0;
++        if(cfg.mpi_schedule=="weighted") {
++            barrier();double start=wall();std::vector<uint64_t> in,out;
++            generate(in,circuit.pi.size(),cfg.tile*4,0,cfg.seed^UINT64_C(0xfedcba9876543210));
++            for(int r=0;r<2;++r)pool.run(in,out,cfg.tile*4);
++            double t=wall();for(int r=0;r<5;++r)pool.run(in,out,cfg.tile*4);
++            double throughput=double(cfg.tile*4)*64*5/std::max(wall()-t,1e-9);
++#ifndef CPU_ONLY
++            MPI_Allgather(&throughput,1,MPI_DOUBLE,weights.data(),1,MPI_DOUBLE,MPI_COMM_WORLD);
++#else
++            weights[0]=throughput;
++#endif
++            rates=weights;calibration=max_time(wall()-start)*1000;
++        } else if(cfg.mpi_schedule=="hardware") {
++            if(cfg.weights.empty())throw std::runtime_error("Hardware weights must be explicit via --weights 1,2,... (record source in manifest)");
++            std::stringstream ss(cfg.weights);std::string s;size_t r=0;
++            while(std::getline(ss,s,',')){if(r==weights.size())throw std::runtime_error("Too many weights");weights[r++]=std::stod(s);}
++            if(r!=weights.size())throw std::runtime_error("One weight per rank required");
++        }
++        auto edges=(cfg.mpi_schedule=="weighted"||cfg.mpi_schedule=="hardware")?weighted_partition(words,cfg.tile,weights):equal_partition(words,world);
++        std::vector<uint64_t> global_input,output,reference;
++        double oracle_ms=0;
++        // Independent scalar oracle is outside every timed application sample.
++        if(!rank_id && cfg.verify){double s=wall();generate(global_input,circuit.pi.size(),words,0,cfg.seed);reference=scalar(circuit,global_input,words);mask_tail(reference,circuit.po.size(),words,cfg.patterns);oracle_ms=(wall()-s)*1000;if(cfg.input_distribution=="distributed")std::vector<uint64_t>().swap(global_input);}
++        barrier();
++        char hostname[256]={};gethostname(hostname,sizeof(hostname)-1);
++        std::string run_id=env("AIG_RUN_ID");if(run_id.empty())run_id=std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
++#ifndef CPU_ONLY
++        int rid_size=rank_id?0:run_id.size();MPI_Bcast(&rid_size,1,MPI_INT,0,MPI_COMM_WORLD);run_id.resize(rid_size);MPI_Bcast(run_id.data(),rid_size,MPI_CHAR,0,MPI_COMM_WORLD);
++#endif
++        for(int repeat=-cfg.warmup;repeat<cfg.repeat;++repeat) {
++            if(!cfg.recycle){buf=Buffers{};if(!rank_id){std::vector<uint64_t>().swap(global_input);std::vector<uint64_t>().swap(output);}}
++            pool.reset_stats();Phase t;barrier();double start=wall();
++            if(!cfg.metadata_reuse){double s=wall();broadcast_circuit(circuit);t.broadcast=wall()-s;}
++            if(!rank_id && cfg.input_distribution=="centralized"){double s=wall();generate(global_input,circuit.pi.size(),words,0,cfg.seed);t.input+=wall()-s;}
++            if(dynamic)dynamic_round(circuit,cfg,pool,words,global_input,output,buf,t);
++            else static_round(circuit,cfg,pool,edges,global_input,output,buf,t);
++            if(!rank_id)mask_tail(output,circuit.po.size(),words,cfg.patterns);
++            double elapsed=wall()-start,total=max_time(elapsed)*1000;
++            bool correct=!cfg.verify || rank_id || output==reference;
++            int ok=correct?1:0;
++#ifndef CPU_ONLY
++            MPI_Bcast(&ok,1,MPI_INT,0,MPI_COMM_WORLD);
++#endif
++            if(!ok)throw std::runtime_error("Scalar output mismatch");
++            if(repeat<0)continue;
++            barrier();Json local=memory();
++            size_t actual_patterns=t.words*64-t.tail_padding;
++            if(!dynamic && words && edges[rank_id+1]==words && t.words && cfg.patterns%64)actual_patterns-=64-cfg.patterns%64;
++            Json threads=Json::array();for(auto& w:pool.stats())threads.push_back({{"thread",w.id},{"cpu",w.cpu},{"tiles",w.tiles},{"elapsed_ms",w.elapsed*1000},{"buffer_bytes",w.buffer.capacity()*8}});
++            local.update({{"rank",rank_id},{"hostname",hostname},{"cpu_model",cpu_model()},{"cpus",cpus},{"assigned_words",t.words},{"assigned_patterns",actual_patterns},{"assigned_tiles",t.tiles},{"completed_tasks",t.tasks},{"compute_ms",t.compute*1000},{"scatter_ms",t.scatter*1000},{"gather_ms",t.gather*1000},{"input_generation_ms",t.input*1000},{"packing_ms",t.packing*1000},{"reorder_ms",t.reorder*1000},{"broadcast_ms",t.broadcast*1000},{"wait_ms",t.wait*1000},{"scheduling_ms",t.scheduling*1000},{"elapsed_ms",elapsed*1000},{"thread_stats",threads},{"circuit_bytes",circuit.bytes()},{"local_input_bytes",buf.input.capacity()*8},{"local_output_bytes",buf.output.capacity()*8},{"thread_buffer_bytes",pool.bytes()},{"send_buffer_bytes",buf.send.capacity()*8},{"receive_buffer_bytes",buf.receive.capacity()*8},{"explicit_allocated_bytes",buf.bytes()+pool.bytes()+circuit.bytes()+(global_input.capacity()+output.capacity()+reference.capacity())*8},{"calibrated_throughput",rates[rank_id]},{"partition_weight",weights[rank_id]}});
++            local["assigned_words_start"]=dynamic?Json(nullptr):Json(edges[rank_id]);
++            auto all=gather_json(local);
++            if(!rank_id) {
++                double max_compute=0,sum_compute=0,max_rss=0,sum_rss=0,sum_current=0,sum_pss=0;size_t bytes=0,active=0;
++                auto maximum=[&](const char* key){double m=0;for(auto& r:all)m=std::max(m,r[key].get<double>());return m;};
++                for(auto& r:all){double ct=r["compute_ms"];max_compute=std::max(max_compute,ct);if(r["assigned_words"].get<size_t>()){++active;sum_compute+=ct;}max_rss=std::max(max_rss,r["peak_rss_mib"].get<double>());sum_rss+=r["peak_rss_mib"].get<double>();sum_current+=r["current_rss_mib"].get<double>();if(!r["pss_mib"].is_null())sum_pss+=r["pss_mib"].get<double>();bytes+=r["explicit_allocated_bytes"].get<size_t>();}
++                double lbe=active&&max_compute>0?sum_compute/(active*max_compute):0;
++                std::string implementation;
++#ifdef CPU_ONLY
++                implementation=cfg.threads==1?"cpu-single":"pthread";
++#else
++                implementation=cfg.threads==1?"mpi":"hybrid";
++#endif
++                double scatter=maximum("scatter_ms"),gather=maximum("gather_ms"),bc=maximum("broadcast_ms");
++                Json row={{"run_id",run_id},{"timestamp",std::chrono::system_clock::to_time_t(std::chrono::system_clock::now())},{"git_commit",env("AIG_GIT_COMMIT")},{"job_id",env("SLURM_JOB_ID")},{"partition",env("SLURM_JOB_PARTITION")},{"slurm_nodelist",env("SLURM_NODELIST")},{"hostname",hostname},{"cpu_model",cpu_model()},{"circuit",cfg.circuit},{"implementation",implementation},{"node_count",circuit.nodes},{"gate_count",circuit.gates.size()},{"pi_count",circuit.pi.size()},{"po_count",circuit.po.size()},{"depth",circuit.depth},{"max_level_width",circuit.max_width},{"pattern_count",cfg.patterns},{"mpi_ranks",world},{"threads_per_rank",cfg.threads},{"total_workers",world*cfg.threads},{"active_compute_workers",(dynamic?world-1:world)*cfg.threads},{"master_reserved_cpus",dynamic?cfg.threads:0},{"simd",cfg.simd},{"groups",cfg.groups},{"tile_words",cfg.tile},{"mpi_schedule",cfg.mpi_schedule},{"mpi_chunk",cfg.mpi_chunk},{"thread_schedule",cfg.thread_schedule},{"thread_chunk",cfg.thread_chunk},{"communication_method",cfg.communication},{"input_distribution",cfg.input_distribution},{"layout",cfg.layout},{"buffer_recycling",cfg.recycle},{"metadata_reuse",cfg.metadata_reuse},{"warmup",cfg.warmup},{"repeats",cfg.repeat},{"repeat_id",repeat},{"seed",cfg.seed},{"mpi_initialization_ms",init_ms},{"parsing_ms",parse_ms},{"initial_broadcast_ms",initial_broadcast},{"calibration_ms",calibration},{"oracle_ms",oracle_ms},{"broadcast_ms",bc},{"input_generation_ms",maximum("input_generation_ms")},{"packing_ms",maximum("packing_ms")},{"scatter_ms",scatter},{"compute_ms",max_compute},{"gather_ms",gather},{"output_reordering_ms",maximum("reorder_ms")},{"wait_ms",maximum("wait_ms")},{"scheduling_ms",t.scheduling*1000},{"total_ms",total},{"throughput",cfg.patterns/(total/1000)},{"geps",double(circuit.gates.size())*cfg.patterns/(total/1000)},{"load_balance_efficiency",lbe},{"peak_rank_rss_mib",max_rss},{"sum_rank_peak_rss_mib",sum_rss},{"sampled_sum_current_rss_mib",sum_current},{"sampled_sum_pss_mib",sum_pss},{"explicit_allocated_bytes",bytes},{"logical_payload_bytes",t.logical_bytes},{"scheduler_payload_bytes",dynamic?(t.tasks*3+2*(world-1))*32:0},{"scheduler_send_calls",dynamic?t.messages:0},{"dispatch_count",dynamic?t.tasks:0},{"correctness",cfg.verify?"PASS":"NOT_CHECKED"},{"status","measured"},{"rank_stats",all}};
++                row["communication_ratio_note"]="Critical-rank MPI API time including wait/idle, not network transfer alone. Stage maxima cannot be summed for wall time; nonblocking waits immediately, no overlap claim.";
++                row["point_to_point_api_calls_rank0"]=dynamic?t.messages:0;
++                row.erase("scheduler_send_calls");
++                // Critical path communication API time of the slowest elapsed
++                // rank, rather than summing maxima from different ranks.
++                auto critical=std::max_element(all.begin(),all.end(),[](const Json& a,const Json& b){return a["elapsed_ms"].get<double>()<b["elapsed_ms"].get<double>();});
++                row["communication_ratio"]=(critical->at("scatter_ms").get<double>()+critical->at("gather_ms").get<double>()+critical->at("broadcast_ms").get<double>()+critical->at("wait_ms").get<double>())/total;
++                row["load_imbalance"]=sum_compute>0?max_compute/(sum_compute/std::max<size_t>(1,active)):0;
++                std::vector<std::string> hosts;for(auto& r:all)hosts.push_back(r["hostname"]);std::sort(hosts.begin(),hosts.end());hosts.erase(std::unique(hosts.begin(),hosts.end()),hosts.end());row["node_count_allocated"]=hosts.size();
++                uint64_t hash=0;for(size_t k=0;k<output.size();++k)hash^=mix(output[k]^mix(k));row["output_hash"]=hash;
++                emit(cfg,row);
++            }
++        }
++#ifndef CPU_ONLY
++        MPI_Finalize();
++#endif
++        return 0;
++    } catch(const std::exception& e) {
++        std::cerr<<"rank "<<rank_id<<": "<<e.what()<<std::endl;
++#ifndef CPU_ONLY
++        int initialized=0,finalized=0;MPI_Initialized(&initialized);if(initialized)MPI_Finalized(&finalized);if(initialized&&!finalized)MPI_Abort(MPI_COMM_WORLD,1);
++#endif
++        return 1;
++    }
++}
+--- /dev/null
++++ b/benchmarks/run_mpi_benchmark.py
+@@ -0,0 +1,220 @@
++"""Single-node controlled experiments. Run under WSL/Linux from this checkout."""
++import argparse
++import csv
++import datetime
++import hashlib
++import json
++import os
++from pathlib import Path
++import random
++import subprocess
++import time
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++def append_csv(path, rows):
++    if not rows:
++        return
++    path.parent.mkdir(parents=True, exist_ok=True)
++    exists = path.exists() and path.stat().st_size
++    with path.open('a', newline='') as stream:
++        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
++        if not exists:
++            writer.writeheader()
++        writer.writerows(rows)
++
++
++def ingest(records, directory, experiment, config_id):
++    ranks, threads, memories, communication, correctness, hardware = [], [], [], [], [], []
++    timing = []
++    for record in records:
++        common = {'run_id': record['run_id'], 'experiment': experiment,
++                  'config_id': config_id, 'repeat_id': record['repeat_id']}
++        row = {k: v for k, v in record.items() if k != 'rank_stats'}
++        timing.append({**common, **row})
++        for rank in record['rank_stats']:
++            rank_data = {**common, **{k: v for k, v in rank.items() if k != 'thread_stats'}}
++            rank_data['cpus'] = json.dumps(rank_data['cpus'])
++            ranks.append(rank_data)
++            memories.append({**common, **{k: rank[k] for k in (
++                'rank', 'hostname', 'peak_rss_mib', 'current_rss_mib', 'pss_mib',
++                'circuit_bytes', 'local_input_bytes', 'local_output_bytes',
++                'thread_buffer_bytes', 'send_buffer_bytes', 'receive_buffer_bytes',
++                'explicit_allocated_bytes')}})
++            for thread in rank['thread_stats']:
++                threads.append({**common, 'rank': rank['rank'], **thread})
++            if record['repeat_id'] == 0:
++                hardware.append({**common, **{k: rank[k] for k in ('rank', 'hostname', 'cpu_model')},
++                                 'cpus': json.dumps(rank['cpus']), 'job_id': record['job_id'],
++                                 'partition': record['partition'], 'node_count_allocated': record['node_count_allocated']})
++        communication.append({**common, **{k: record[k] for k in (
++            'broadcast_ms', 'initial_broadcast_ms', 'input_generation_ms', 'packing_ms',
++            'scatter_ms', 'gather_ms', 'output_reordering_ms', 'wait_ms', 'scheduling_ms',
++            'logical_payload_bytes', 'scheduler_payload_bytes', 'point_to_point_api_calls_rank0',
++            'communication_ratio', 'communication_ratio_note', 'communication_method',
++            'input_distribution', 'layout')}})
++        correctness.append({**common, 'circuit': record['circuit'], 'pattern_count': record['pattern_count'],
++                            'correctness': record['correctness'], 'output_hash': record['output_hash']})
++    for filename, rows in [('timing', timing), ('rank_stats', ranks), ('thread_stats', threads),
++                           ('memory', memories), ('communication', communication),
++                           ('correctness', correctness), ('hardware', hardware)]:
++        append_csv(directory / (filename+'.csv'), rows)
++
++
++def available_cpus(limit):
++    # One logical CPU per exposed virtual core before using SMT siblings.
++    allowed = sorted(os.sched_getaffinity(0))
++    rows = subprocess.check_output(['lscpu', '-p=CPU,CORE,SOCKET'], text=True)
++    selected, seen = [], set()
++    for line in rows.splitlines():
++        if line.startswith('#'):
++            continue
++        cpu, core, socket = map(int, line.split(','))
++        if cpu in allowed and (core, socket) not in seen:
++            selected.append(cpu)
++            seen.add((core, socket))
++    return (selected+[cpu for cpu in allowed if cpu not in selected])[:limit]
++
++
++def cases():
++    jobs = []
++    def add(experiment, circuit='multiplier', patterns=65536, kind='mpi', ranks=4, threads=2, **kwargs):
++        jobs.append(dict(experiment=experiment, circuit=circuit, patterns=patterns,
++                         kind=kind, ranks=ranks, threads=threads, **kwargs))
++    for circuit in ('adder', 'bar', 'multiplier'):
++        for kind, ranks, threads in [('cpu', 1, 1), ('cpu', 1, 8), ('mpi', 1, 1),
++                                     ('mpi', 1, 8), ('mpi', 2, 4), ('mpi', 4, 2), ('mpi', 8, 1)]:
++            add('fixed_resources', circuit, kind=kind, ranks=ranks, threads=threads)
++    for circuit in ('adder', 'multiplier'):
++        for ranks in (1, 2, 4, 8):
++            add('strong_scaling_single_node', circuit, ranks=ranks, threads=1)
++            add('weak_scaling_single_node', circuit, patterns=16384*ranks, ranks=ranks, threads=1)
++    for patterns in (64, 256, 1024, 4096, 16384, 65536, 262144, 1048576):
++        for kind, ranks, threads in [('cpu', 1, 1), ('cpu', 1, 8), ('mpi', 8, 1), ('mpi', 2, 4)]:
++            add('pattern_crossover', 'adder', patterns, kind, ranks, threads)
++    for schedule in ('static', 'hardware', 'weighted', 'dynamic', 'guided'):
++        for thread_schedule in ('static', 'dynamic'):
++            add('hierarchical_scheduling', mpi_schedule=schedule, thread_schedule=thread_schedule,
++                weights='1,1,1,1' if schedule == 'hardware' else '')
++    for chunk in (1, 2, 4, 8, 16, 32, 64, 128):
++        add('mpi_chunk', ranks=8, threads=1, mpi_schedule='dynamic', mpi_chunk=chunk)
++    for mpi_chunk in (1, 4, 16):
++        for thread_chunk in (1, 2, 4):
++            add('two_level_chunks', mpi_schedule='dynamic', mpi_chunk=mpi_chunk, thread_chunk=thread_chunk)
++    for layout in ('rank-major', 'per-pi'):
++        for communication in ('blocking', 'nonblocking'):
++            add('communication', layout=layout, communication=communication)
++    add('communication', input_distribution='distributed')
++    for recycling in (0, 1):
++        for reuse in (0, 1):
++            add('reuse', buffer_recycling=recycling, metadata_reuse=reuse)
++    for groups in (1, 2, 4, 8):
++        add('groups', groups=groups)
++    for tile in (8, 32, 64, 128):
++        add('memory_tiling', tile_words=tile)
++    for variant, extra in [
++        ('full', {}), ('without_groups', {'groups': 1}), ('without_simd', {'simd': 'packed'}),
++        ('without_tiling', {'tile_words': 1024}), ('without_buffer_recycling', {'buffer_recycling': 0}),
++        ('without_pthread', {'threads': 1}), ('without_mpi', {'kind': 'cpu', 'ranks': 1, 'threads': 8})]:
++        base = dict(experiment='ablation', circuit='multiplier', patterns=65536,
++                    kind='mpi', ranks=4, threads=2, variant=variant)
++        base.update(extra)
++        jobs.append(base)
++    # Scalar/packed/SIMD are compared at exactly one compute worker.
++    for simd in ('scalar', 'packed', 'avx2'):
++        add('cpu_baselines', 'adder', 4096, 'cpu', 1, 1, simd=simd)
++    return jobs
++
++
++def main():
++    parser = argparse.ArgumentParser()
++    parser.add_argument('--run-id')
++    parser.add_argument('--warmup', type=int, default=3)
++    parser.add_argument('--repeat', type=int, default=10)
++    parser.add_argument('--experiment', help='Run just one named experiment')
++    args = parser.parse_args()
++    stamp = args.run_id or datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
++    raw = ROOT/'results/mpi/raw'/stamp
++    logs = ROOT/'results/mpi/logs'/stamp
++    raw.mkdir(parents=True, exist_ok=False)
++    logs.mkdir(parents=True, exist_ok=False)
++    cpus = available_cpus(8)
++    if len(cpus) != 8:
++        raise RuntimeError('This fixed-resource suite requires eight available logical CPUs; use CLI for smaller allocations.')
++    git = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
++    source_hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
++                     for p in [ROOT/'src/mpi/mpi_main.cpp', ROOT/'include/mpi/cpu_backend.hpp',
++                               ROOT/'benchmarks/run_mpi_benchmark.py']}
++    jobs = cases()
++    if args.experiment:
++        jobs = [job for job in jobs if job['experiment'] == args.experiment]
++    random.Random(42).shuffle(jobs)
++    manifest = {'run_id': stamp, 'cpus': cpus, 'git_commit': git, 'source_sha256': source_hashes,
++                'epfl_commit': subprocess.check_output(['git', '-C', 'benchmarks/epfl', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
++                'warmup': args.warmup, 'repeat': args.repeat, 'jobs': jobs,
++                'resource_definition': '8 logical CPUs selected one per WSL-exposed virtual core; not a claim about physical P/E cores',
++                'memory_note': 'OS process lifetime peak includes oracle, calibration and warmup; sum of peaks is not simultaneous job peak',
++                'completed': []}
++    manifest_path = logs/'manifest.json'
++    manifest_path.write_text(json.dumps(manifest, indent=2))
++    for name, cmd in [('lscpu', ['lscpu']), ('memory_start', ['free', '-h']),
++                      ('numa', ['numactl', '--hardware']), ('disk_start', ['df', '-h', '.']),
++                      ('mpi_version', ['ompi_info', '--version'])]:
++        result = subprocess.run(cmd, text=True, capture_output=True, cwd=ROOT)
++        (logs/(name+'.log')).write_text(result.stdout+result.stderr)
++    for index, job in enumerate(jobs):
++        config_id = f'{index:03d}'
++        config_run_id = f'{stamp}_{config_id}'
++        destination = logs/(config_id+'.jsonl')
++        binary = ROOT/'build/mpi'/('benchmark_cpu' if job['kind']=='cpu' else 'benchmark_mpi')
++        cmd = ['taskset', '-c', ','.join(map(str, cpus))]
++        if job['kind'] == 'mpi':
++            cmd += ['mpirun', '--bind-to', 'none', '--nooversubscribe', '-np', str(job['ranks'])]
++        cmd += [str(binary)]
++        defaults = {'simd': 'avx2', 'groups': 4, 'tile_words': 64, 'mpi_schedule': 'static',
++                    'mpi_chunk': 4, 'thread_schedule': 'dynamic', 'thread_chunk': 1,
++                    'input_distribution': 'centralized', 'layout': 'rank-major',
++                    'communication': 'blocking', 'buffer_recycling': 1, 'metadata_reuse': 1}
++        defaults.update({k: v for k, v in job.items() if k not in ('experiment', 'kind', 'ranks', 'variant')})
++        defaults['circuit'] = str(ROOT/'benchmarks/epfl/arithmetic'/(job['circuit']+'.aig'))
++        defaults.update(warmup=args.warmup, repeat=args.repeat, seed=42, json=str(destination))
++        for key, value in defaults.items():
++            if value != '':
++                cmd += ['--'+key.replace('_', '-'), str(value)]
++        cmd += ['--verify']
++        environ = {**os.environ, 'AIG_RUN_ID': config_run_id, 'AIG_GIT_COMMIT': git}
++        start = time.monotonic()
++        result = subprocess.run(cmd, cwd=ROOT, env=environ, text=True,
++                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
++        launcher_wall = time.monotonic()-start
++        (logs/(config_id+'.log')).write_text(result.stdout)
++        records = [json.loads(line) for line in destination.read_text().splitlines()] if destination.exists() else []
++        passed = result.returncode == 0 and len(records) == args.repeat and all(r['correctness']=='PASS' for r in records)
++        # Every rank must use CPUs inside the declared resource mask, with no overlap.
++        for record in records:
++            used = [cpu for rank in record['rank_stats'] for cpu in rank['cpus']]
++            if len(used) != len(set(used)) or not set(used).issubset(cpus):
++                passed = False
++        manifest['completed'].append({'config_id': config_id, 'job': job, 'command': cmd,
++                                      'returncode': result.returncode, 'launcher_wall_s': launcher_wall,
++                                      'verified': passed})
++        manifest_path.write_text(json.dumps(manifest, indent=2))
++        if not passed:
++            raise RuntimeError(f'Failed config {index}: {result.stdout} (see {destination})')
++        ingest(records, raw, job['experiment'], config_id)
++        with (logs/'EXPERIMENT_LOG.md').open('a') as doc:
++            import statistics
++            doc.write(f"\n### {config_run_id} — {job['experiment']}\n\n"
++                      f"設定：`{json.dumps(job)}`\n\n"
++                      f"Correctness：PASS；{args.warmup} warmups／{args.repeat} repeats；"
++                      f"Total median：{statistics.median(r['total_ms'] for r in records):.6f} ms；"
++                      f"Max-rank process-lifetime Peak RSS：{max(r['peak_rank_rss_mib'] for r in records):.3f} MiB。\n")
++        print(f'{index+1}/{len(jobs)} {job["experiment"]} {job["circuit"]} '
++              f'{job["kind"]} {job["ranks"]}x{job["threads"]} patterns={job["patterns"]} PASS '
++              f'launcher={launcher_wall:.2f}s', flush=True)
++    print('RUN_ID='+stamp, flush=True)
++
++
++if __name__ == '__main__':
++    main()

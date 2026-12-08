@@ -1,0 +1,114 @@
+# Final Project Proposal
+
+## Workload-Aware AIG Simulation on Heterogeneous CPU-GPU Architectures
+
+### 1. 題目與研究目標
+
+AIG（And-Inverter Graph）是 EDA 中常見的電路表示方式，以 AND gates 和 complemented edges 構成 DAG，廣泛應用於 Logic Synthesis 與 Formal Verification。
+
+本專題希望自行實作 CPU、GPU 及 Heterogeneous CPU-GPU AIG Simulator，探討不同電路結構與 workload 對平行運算效能的影響，並建立 Cost Model，自動選擇或分配運算資源，以提升 simulation throughput。
+
+### 2. 三人分工
+
+#### Member A — CPU Parallelization
+
+- Serial Baseline
+- Bit-level Parallelism（Bit Packing）
+- SIMD Vectorization
+- OpenMP Multi-threading
+- Cache-aware Memory Optimization
+
+研究重點：CPU scalability、cache locality、不同平行化策略的效能差異。
+
+#### Member B — GPU Parallelization
+
+- CUDA Implementation
+- Pattern-level Parallelism
+- Gate-level Parallelism
+- Memory Coalescing
+- Kernel Optimization
+
+研究重點：GPU utilization、memory bandwidth、kernel launch 與 synchronization overhead。
+
+#### Member C — Heterogeneous Computing & Cost Model
+
+- Circuit & Workload Characterization
+- CPU/GPU Execution Time Prediction
+- Adaptive Backend Selection
+- CPU-GPU Workload Partitioning
+- Heterogeneous Scheduling & Load Balancing
+
+根據 circuit size、depth、level width、pattern count、memory footprint 等特徵建立 Cost Model，預測 CPU 與 GPU 的執行時間，並決定：
+
+- 使用 CPU-only 或 GPU-only。
+- 如何將不同 pattern batches 分配給 CPU 和 GPU 同時運算。
+- 如何考量 data transfer、scheduling overhead 與可用記憶體。
+
+研究重點：CPU/GPU performance crossover、Cost Model accuracy、heterogeneous workload distribution。
+
+### 3. 實驗設計
+
+使用 EPFL Combinational Benchmark Suite，比較以下 implementations：
+
+| Implementation | Method |
+|---|---|
+| V0 | Serial Scalar |
+| V1 | CPU Bit-parallel |
+| V2 | Optimized CPU（SIMD + OpenMP） |
+| V3 | Optimized GPU（CUDA） |
+| V4 | Heterogeneous CPU-GPU（Fixed Partition） |
+| V5 | Heterogeneous CPU-GPU（Cost Model-based Adaptive Scheduling） |
+
+評估指標：
+
+- Execution Time、Speedup、Throughput
+- Parallel Efficiency、Scalability
+- Memory Consumption
+- CPU/GPU Utilization
+- Cost Model Prediction Error
+- Scheduling & Data Transfer Overhead
+- Simulation Correctness
+
+核心研究問題為：在有限的硬體資源下，能否透過 Cost Model 與 Heterogeneous Scheduling，取得優於固定 CPU-only 或 GPU-only 策略的效能？
+
+### 4. 對應評分標準
+
+| 評分標準 | 專題對應內容 |
+|---|---|
+| 題目的定義 | 利用異質運算架構加速 EDA 中的 AIG Simulation |
+| 作法的合理性 | 利用 Bit-level、Pattern-level、Gate-level Parallelism，根據 workload 特性分配運算資源 |
+| 實作的技術難度 | SIMD、OpenMP、CUDA、Cost Modeling、Heterogeneous Scheduling |
+| 結果的評量方式與討論 | 比較 CPU-only、GPU-only、Fixed Partition 與 Adaptive Scheduling，分析效能瓶頸與 Cost Model 準確度 |
+| 內容的表達清晰度 | 三個獨立實作模組、統一 Benchmark、效能圖表與 Ablation Study |
+
+#### Demo（30%）
+
+展示三人各自實作的核心程式碼，使用相同測資驗證正確性，並比較 CPU、GPU 與 Heterogeneous Execution 的效能及資源分配結果。
+
+#### 口頭報告（70%）
+
+- Background & Motivation：2 分鐘
+- CPU Implementation：3 分鐘
+- GPU Implementation：3 分鐘
+- Heterogeneous Scheduling & Cost Model：3 分鐘
+- Experimental Results & Discussion：3 分鐘
+- Conclusion：1 分鐘
+
+### 5. 相關資源
+
+- [mockturtle](https://github.com/lsils/mockturtle)
+- [EPFL Combinational Benchmark Suite](https://github.com/lsils/benchmarks)
+- [Berkeley ABC](https://github.com/berkeley-abc/abc)
+- [NVIDIA GEM](https://github.com/NVlabs/GEM)
+- [CUHK CULS](https://github.com/cuhk-eda/CULS)
+
+### 6. 預計時程
+
+| 日期 | 目標 |
+|---|---|
+| 12/1–12/3 | Common Interface、Serial Baseline |
+| 12/4–12/9 | CPU、GPU Implementation、Cost Model Prototype |
+| 12/10–12/14 | Optimization、Heterogeneous Integration |
+| 12/15–12/17 | Benchmarking & Performance Analysis |
+| 12/18–12/19 | 簡報、錄影及 Demo 準備 |
+| 12/20 | Final Submission |

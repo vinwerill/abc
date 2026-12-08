@@ -1,0 +1,4 @@
+======== ABC command line "r i10.aig; b; ps; b; rw -l; rw -lz; b; rw -lz; b; ps; cec"
+[1;37mi10                           :[0m i/o =  257/  224  lat =    0  and =   2396  lev = 37
+[1;37mi10                           :[0m i/o =  257/  224  lat =    0  and =   1851  lev = 35
+Networks are equivalent.  Time =     0.17 sec

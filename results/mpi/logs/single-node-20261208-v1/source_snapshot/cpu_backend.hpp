@@ -1,0 +1,297 @@
+#pragma once
+// Independent, tiled CPU backend. ABC MiniAIG is reused for binary AIGER I/O.
+// Gate semantics/layout follow giaSimBase.c, without changing ABC/GPU code.
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <fstream>
+#include <immintrin.h>
+#include <limits>
+#include <numeric>
+#include <pthread.h>
+#include <sched.h>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#include "misc/util/abc_namespaces.h"
+#include "aig/miniaig/miniaig.h"
+
+namespace aigbench {
+using Clock = std::chrono::steady_clock;
+inline double now() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
+struct Gate { uint32_t id, a, b; };
+static_assert(sizeof(Gate) == 3*sizeof(uint32_t));
+struct Circuit {
+    uint32_t nodes = 0, depth = 0, max_width = 0;
+    std::vector<uint32_t> pi, po;
+    std::vector<Gate> gates;
+    size_t bytes() const { return gates.capacity()*sizeof(Gate)+(pi.capacity()+po.capacity())*4; }
+};
+inline Circuit read_circuit(const std::string& path) {
+    std::ifstream file(path, std::ios::binary);
+    std::string magic; uint64_t m,i,l,o,a;
+    if (!(file >> magic >> m >> i >> l >> o >> a) || magic != "aig" || l || m != i+a)
+        throw std::runtime_error("Expected normalized combinational binary AIGER: " + path);
+    if (m > (uint64_t(INT32_MAX)-o-1)/2) throw std::runtime_error("Circuit exceeds MiniAIG int limits");
+    Mini_Aig_t* mini = Mini_AigerRead(const_cast<char*>(path.c_str()), 0);
+    if (!mini) throw std::runtime_error("Mini_AigerRead failed");
+    Circuit c; c.nodes = Mini_AigNodeNum(mini);
+    std::vector<uint32_t> levels(c.nodes), widths(1);
+    for (uint32_t id=1; id<c.nodes; ++id) {
+        if (Mini_AigNodeIsPi(mini,id)) c.pi.push_back(id);
+        else if (Mini_AigNodeIsPo(mini,id)) c.po.push_back(Mini_AigNodeFanin0(mini,id));
+        else {
+            Gate g{id, uint32_t(Mini_AigNodeFanin0(mini,id)), uint32_t(Mini_AigNodeFanin1(mini,id))};
+            if ((g.a>>1)>=id || (g.b>>1)>=id) throw std::runtime_error("Not topologically ordered");
+            c.gates.push_back(g);
+            uint32_t lev=levels[id]=1+std::max(levels[g.a>>1],levels[g.b>>1]);
+            c.depth=std::max(c.depth,lev);
+            if (widths.size()<=lev) widths.resize(lev+1);
+            c.max_width=std::max(c.max_width,++widths[lev]);
+        }
+    }
+    Mini_AigStop(mini);
+    return c;
+}
+inline uint64_t mix(uint64_t x) {
+    x+=UINT64_C(0x9e3779b97f4a7c15);
+    x=(x^(x>>30))*UINT64_C(0xbf58476d1ce4e5b9);
+    x=(x^(x>>27))*UINT64_C(0x94d049bb133111eb);
+    return x^(x>>31);
+}
+inline uint64_t input_word(uint64_t seed, size_t pi, size_t global_word) {
+    return mix(seed ^ mix(pi) ^ mix(global_word+UINT64_C(0x3141592653589793)));
+}
+inline void generate(std::vector<uint64_t>& in, size_t pis, size_t words, size_t start, uint64_t seed) {
+    in.resize(pis*words);
+    for(size_t p=0;p<pis;++p) for(size_t w=0;w<words;++w)
+        in[p*words+w]=input_word(seed,p,start+w);
+}
+inline void mask_tail(std::vector<uint64_t>& out, size_t pos, size_t words, uint64_t patterns) {
+    if (words && patterns%64) for(size_t p=0;p<pos;++p)
+        out[p*words+words-1] &= (UINT64_C(1)<<(patterns%64))-1;
+}
+// Independent scalar oracle: no word operations for gate evaluation.
+inline std::vector<uint64_t> scalar(const Circuit& c, const std::vector<uint64_t>& in, size_t words) {
+    std::vector<uint64_t> out(c.po.size()*words);
+    std::vector<uint8_t> v(c.nodes);
+    for(size_t w=0;w<words;++w) for(unsigned b=0;b<64;++b) {
+        for(size_t p=0;p<c.pi.size();++p) v[c.pi[p]]=(in[p*words+w]>>b)&1;
+        for(const auto& g:c.gates) v[g.id]=(v[g.a>>1] ^ (g.a&1)) & (v[g.b>>1] ^ (g.b&1));
+        for(size_t p=0;p<c.po.size();++p)
+            out[p*words+w] |= uint64_t(v[c.po[p]>>1] ^ (c.po[p]&1))<<b;
+    }
+    return out;
+}
+using Kernel = void(*)(uint64_t*,const uint64_t*,const uint64_t*,size_t,uint64_t,uint64_t);
+__attribute__((optimize("no-tree-vectorize"))) inline void packed(
+    uint64_t* d,const uint64_t* a,const uint64_t* b,size_t n,uint64_t ca,uint64_t cb) {
+    for(size_t w=0;w<n;++w) d[w]=(a[w]^ca)&(b[w]^cb);
+}
+template<int G> __attribute__((target("avx2"))) inline void avx(
+    uint64_t* d,const uint64_t* a,const uint64_t* b,size_t n,uint64_t ca,uint64_t cb) {
+    __m256i ma=_mm256_set1_epi64x(ca), mb=_mm256_set1_epi64x(cb);
+    size_t w=0;
+    for(;w+4*G<=n;w+=4*G) {
+        __m256i va[G], vb[G];
+        #pragma GCC unroll 8
+        for(int g=0;g<G;++g) {
+            va[g]=_mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(a+w+4*g)),ma);
+            vb[g]=_mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(b+w+4*g)),mb);
+        }
+        #pragma GCC unroll 8
+        for(int g=0;g<G;++g) _mm256_storeu_si256((__m256i*)(d+w+4*g),_mm256_and_si256(va[g],vb[g]));
+    }
+    for(;w+4<=n;w+=4) _mm256_storeu_si256((__m256i*)(d+w),_mm256_and_si256(
+        _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(a+w)),ma),
+        _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(b+w)),mb)));
+    for(;w<n;++w) d[w]=(a[w]^ca)&(b[w]^cb);
+}
+inline Kernel select_kernel(const std::string& simd,int groups) {
+    if(simd=="packed" || simd=="scalar") return packed;
+    if(simd!="avx2" || !__builtin_cpu_supports("avx2")) throw std::runtime_error("AVX2 unavailable; use --simd packed on common-ISA cluster");
+    switch(groups) { case 1:return avx<1>; case 2:return avx<2>; case 4:return avx<4>; case 8:return avx<8>; }
+    throw std::runtime_error("groups must be 1,2,4,8");
+}
+struct Config {
+    std::string circuit="i10.aig",simd="avx2",mpi_schedule="static",thread_schedule="dynamic";
+    std::string input_distribution="centralized",layout="rank-major",communication="blocking";
+    std::string csv,json,weights;
+    uint64_t patterns=65536,seed=42;
+    size_t tile=64,mpi_chunk=4,thread_chunk=1;
+    int threads=1,groups=4,warmup=3,repeat=10;
+    bool verify=false,recycle=true,metadata_reuse=true;
+};
+inline Config options(int argc,char** argv) {
+    Config c;
+    for(int i=1;i<argc;++i) {
+        std::string k=argv[i];
+        if(k=="--verify") { c.verify=true; continue; }
+        if(i+1==argc) throw std::runtime_error("Missing option value: "+k);
+        std::string v=argv[++i];
+        if(k=="--circuit") c.circuit=v;
+        else if(k=="--patterns") c.patterns=std::stoull(v);
+        else if(k=="--threads") c.threads=std::stoi(v);
+        else if(k=="--simd") c.simd=v;
+        else if(k=="--groups") c.groups=std::stoi(v);
+        else if(k=="--tile-words") c.tile=std::stoull(v);
+        else if(k=="--mpi-schedule") c.mpi_schedule=v;
+        else if(k=="--thread-schedule") c.thread_schedule=v;
+        else if(k=="--mpi-chunk") c.mpi_chunk=std::stoull(v);
+        else if(k=="--thread-chunk") c.thread_chunk=std::stoull(v);
+        else if(k=="--input-distribution") c.input_distribution=v;
+        else if(k=="--layout") c.layout=v;
+        else if(k=="--communication") c.communication=v;
+        else if(k=="--warmup") c.warmup=std::stoi(v);
+        else if(k=="--repeat") c.repeat=std::stoi(v);
+        else if(k=="--seed") c.seed=std::stoull(v);
+        else if(k=="--buffer-recycling") c.recycle=std::stoi(v)!=0;
+        else if(k=="--metadata-reuse") c.metadata_reuse=std::stoi(v)!=0;
+        else if(k=="--weights") c.weights=v;
+        else if(k=="--csv") c.csv=v;
+        else if(k=="--json") c.json=v;
+        else throw std::runtime_error("Unknown option: "+k);
+    }
+    if(!c.patterns || c.patterns>(UINT64_C(1)<<34) || c.threads<1 || c.threads>1024 || !c.tile || c.tile>(1U<<20) || !c.thread_chunk || c.thread_chunk>(1U<<20) || !c.mpi_chunk || c.mpi_chunk>(1U<<20) || c.repeat<1 || c.warmup<0)
+        throw std::runtime_error("Invalid sizes");
+    if(c.thread_schedule!="static" && c.thread_schedule!="dynamic") throw std::runtime_error("Bad thread schedule");
+    if(c.input_distribution!="centralized" && c.input_distribution!="distributed") throw std::runtime_error("Bad input distribution");
+    if(c.layout!="rank-major" && c.layout!="per-pi") throw std::runtime_error("Supported layouts: rank-major, per-pi");
+    if(c.communication!="blocking" && c.communication!="nonblocking") throw std::runtime_error("Supported communication: blocking, nonblocking (wait immediately; no overlap claim)");
+    if(c.mpi_schedule!="static" && c.mpi_schedule!="weighted" && c.mpi_schedule!="hardware" && c.mpi_schedule!="dynamic" && c.mpi_schedule!="guided") throw std::runtime_error("Bad MPI schedule");
+    select_kernel(c.simd,c.groups);
+    return c;
+}
+inline std::vector<int> allowed_cpus() {
+    cpu_set_t set; CPU_ZERO(&set);
+    if(sched_getaffinity(0,sizeof set,&set)) throw std::runtime_error("sched_getaffinity failed");
+    std::vector<int> ids;
+    for(int i=0;i<CPU_SETSIZE;++i) if(CPU_ISSET(i,&set)) ids.push_back(i);
+    return ids;
+}
+inline void bind_cpu(int cpu) {
+    cpu_set_t set; CPU_ZERO(&set); CPU_SET(cpu,&set);
+    if(pthread_setaffinity_np(pthread_self(),sizeof set,&set)) throw std::runtime_error("CPU binding failed");
+}
+struct Worker {
+    pthread_t handle{}; void* pool=nullptr; int id=0,cpu=-1;
+    std::vector<uint64_t> buffer;
+    size_t tiles=0; double elapsed=0;
+};
+class Pool {
+    const Circuit& circuit; Config config; Kernel kernel;
+    pthread_mutex_t mutex=PTHREAD_MUTEX_INITIALIZER;
+    pthread_cond_t ready=PTHREAD_COND_INITIALIZER,done=PTHREAD_COND_INITIALIZER;
+    std::vector<Worker> workers;
+    bool stop=false; size_t generation=0,finished=0;
+    std::atomic<size_t> next{0};
+    const std::vector<uint64_t>* input=nullptr;
+    std::vector<uint64_t>* output=nullptr;
+    size_t words=0,tiles=0;
+    void tile(Worker& w,size_t index) {
+        size_t start=index*config.tile,n=std::min(config.tile,words-start);
+        w.buffer.resize(size_t(circuit.nodes)*n);
+        uint64_t* values=w.buffer.data();
+        std::fill(values,values+n,0);
+        for(size_t p=0;p<circuit.pi.size();++p)
+            std::copy_n(input->data()+p*words+start,n,values+size_t(circuit.pi[p])*n);
+        if(config.simd=="scalar") {
+            std::vector<uint64_t> local(circuit.pi.size()*n);
+            for(size_t p=0;p<circuit.pi.size();++p) std::copy_n(input->data()+p*words+start,n,local.data()+p*n);
+            auto result=scalar(circuit,local,n);
+            for(size_t p=0;p<circuit.po.size();++p) std::copy_n(result.data()+p*n,n,output->data()+p*words+start);
+        } else {
+            for(const auto& g:circuit.gates) kernel(values+size_t(g.id)*n,values+size_t(g.a>>1)*n,values+size_t(g.b>>1)*n,n,
+                uint64_t(0)-uint64_t(g.a&1),uint64_t(0)-uint64_t(g.b&1));
+            for(size_t p=0;p<circuit.po.size();++p) {
+                uint32_t lit=circuit.po[p]; uint64_t mask=uint64_t(0)-uint64_t(lit&1);
+                for(size_t k=0;k<n;++k) (*output)[p*words+start+k]=values[size_t(lit>>1)*n+k]^mask;
+            }
+        }
+        ++w.tiles;
+        if(!config.recycle) std::vector<uint64_t>().swap(w.buffer);
+    }
+    void execute(Worker& w) {
+        double start=now();
+        if(config.thread_schedule=="static") {
+            size_t n=tiles/workers.size(),rem=tiles%workers.size();
+            size_t first=n*w.id+std::min<size_t>(w.id,rem),last=first+n+(size_t(w.id)<rem);
+            for(size_t t=first;t<last;++t) tile(w,t);
+        } else for(;;) {
+            size_t first=next.fetch_add(config.thread_chunk);
+            if(first>=tiles) break;
+            for(size_t t=first;t<std::min(tiles,first+config.thread_chunk);++t) tile(w,t);
+        }
+        w.elapsed+=now()-start;
+    }
+    static void* entry(void* arg) {
+        auto& w=*static_cast<Worker*>(arg); auto& p=*static_cast<Pool*>(w.pool);
+        try { bind_cpu(w.cpu); } catch(...) { std::terminate(); }
+        size_t seen=0;
+        pthread_mutex_lock(&p.mutex);
+        for(;;) {
+            while(!p.stop && seen==p.generation) pthread_cond_wait(&p.ready,&p.mutex);
+            if(p.stop) break;
+            seen=p.generation; pthread_mutex_unlock(&p.mutex);
+            p.execute(w);
+            pthread_mutex_lock(&p.mutex);
+            if(++p.finished==p.workers.size()) pthread_cond_signal(&p.done);
+        }
+        pthread_mutex_unlock(&p.mutex); return nullptr;
+    }
+public:
+    Pool(const Circuit& c,const Config& cfg,const std::vector<int>& cpus):circuit(c),config(cfg),kernel(select_kernel(cfg.simd,cfg.groups)),workers(cfg.threads) {
+        if(cpus.size()<workers.size()) throw std::runtime_error("Insufficient allowed CPUs");
+        for(size_t t=0;t<workers.size();++t) {
+            auto& w=workers[t];w.id=t;w.cpu=cpus[t];w.pool=this;
+            if(workers.size()>1 && pthread_create(&w.handle,nullptr,entry,&w)) throw std::runtime_error("pthread_create failed");
+        }
+        if(workers.size()==1) bind_cpu(workers[0].cpu);
+    }
+    ~Pool() {
+        if(workers.size()>1) {
+            pthread_mutex_lock(&mutex);stop=true;pthread_cond_broadcast(&ready);pthread_mutex_unlock(&mutex);
+            for(auto& w:workers) pthread_join(w.handle,nullptr);
+        }
+        pthread_cond_destroy(&ready);pthread_cond_destroy(&done);pthread_mutex_destroy(&mutex);
+    }
+    void reset_stats() { for(auto& w:workers) {w.tiles=0;w.elapsed=0;} }
+    void run(const std::vector<uint64_t>& in,std::vector<uint64_t>& out,size_t nw) {
+        out.resize(circuit.po.size()*nw);
+        if(!nw) return;
+        input=&in;output=&out;words=nw;tiles=(nw+config.tile-1)/config.tile;
+        next=0;
+        if(workers.size()==1) {execute(workers[0]);return;}
+        pthread_mutex_lock(&mutex);finished=0;++generation;pthread_cond_broadcast(&ready);
+        while(finished<workers.size()) pthread_cond_wait(&done,&mutex);
+        pthread_mutex_unlock(&mutex);
+    }
+    size_t bytes() const {size_t n=0;for(auto& w:workers)n+=w.buffer.capacity()*8;return n;}
+    const std::vector<Worker>& stats() const {return workers;}
+};
+// Overflow-safe contiguous equal partition, including zero-work ranks.
+inline std::vector<size_t> equal_partition(size_t n,int ranks) {
+    std::vector<size_t> edges(ranks+1);
+    for(int r=0;r<ranks;++r) edges[r+1]=edges[r]+n/ranks+(size_t(r)<n%ranks);
+    return edges;
+}
+inline std::vector<size_t> weighted_partition(size_t words,size_t tile,const std::vector<double>& weights) {
+    size_t tiles=words/tile+(words%tile!=0),ranks=weights.size();
+    double sum=std::accumulate(weights.begin(),weights.end(),0.0);
+    if(!(sum>0) || !std::isfinite(sum)) throw std::runtime_error("Invalid weights");
+    std::vector<size_t> counts(ranks),order(ranks);std::vector<double> fractions(ranks);
+    size_t assigned=0;
+    for(size_t r=0;r<ranks;++r) {
+        if(!(weights[r]>0) || !std::isfinite(weights[r])) throw std::runtime_error("Invalid weight");
+        double desired=tiles*weights[r]/sum;counts[r]=size_t(std::floor(desired));fractions[r]=desired-counts[r];assigned+=counts[r];order[r]=r;
+    }
+    if(assigned>tiles || tiles-assigned>ranks) throw std::runtime_error("Weight rounding overflow");
+    std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b){return fractions[a]>fractions[b];});
+    for(size_t k=0;k<tiles-assigned;++k) ++counts[order[k]];
+    std::vector<size_t> edges(ranks+1);size_t acc=0;
+    for(size_t r=0;r<ranks;++r) {acc+=counts[r];edges[r+1]=acc>=tiles?words:acc*tile;}
+    return edges;
+}
+}

@@ -1,0 +1,1714 @@
+# Additional Task: MPI Distributed AIG Simulation and Hybrid Parallelization
+
+## 1. Background and Objective
+
+目前 CPU AIG Simulator 已規劃以下 Optimization：
+
+- Scalar Simulation
+- Bit Packing
+- SIMD Vectorization
+- Loop Unrolling
+- Multiple Independent SIMD Groups
+- Gate Specialization
+- Memory Optimization
+- Pattern Tiling
+- pthread / OpenMP Parallelization
+- Dynamic Workload Distribution
+- Buffer Recycling
+
+請在既有 CPU Backend 的基礎上，
+加入 MPI Distributed Parallelization 實驗。
+
+研究以下三個層級的 Parallelism：
+
+1. Intra-core Parallelism
+   - Bit Packing
+   - SIMD
+   - Groups
+   - Loop Unrolling
+
+2. Intra-node Parallelism
+   - pthread / OpenMP
+   - Shared Memory
+   - Dynamic Workload
+
+3. Inter-node Parallelism
+   - MPI
+   - Distributed Memory
+   - Hybrid MPI + pthread
+   - Heterogeneous Workload Distribution
+
+主要研究目標：
+
+- MPI 是否能夠有效加速 AIG Simulation。
+- MPI 與 pthread 在相同運算資源下的效能差異。
+- MPI + pthread 是否優於純 MPI 或純 pthread。
+- MPI Communication Overhead 對效能的影響。
+- 不同 Circuit Size 與 Pattern Count 的 Scalability。
+- 不同節點效能下的 Load Imbalance。
+- Static、Weighted Static 與 Dynamic Scheduling 的差異。
+- MPI 對 Memory Footprint 與 Aggregate Memory Usage 的影響。
+
+---
+
+## 2. General Requirements
+
+開始前請先檢查：
+
+- 目前 Repository 的 CPU Backend。
+- pthread / OpenMP Implementation。
+- SIMD Kernel 與 GROUPS Configuration。
+- Pattern Tiling Implementation。
+- Existing Benchmark Scripts。
+- Existing Optimization Documentation。
+- Existing CSV Data Format。
+- MPI Compiler 與 Runtime。
+- SLURM Environment。
+- 可使用的 Nodes、CPU Cores 與 Memory。
+
+實作要求：
+
+- 保留所有現有 CPU Implementations。
+- 不修改原本 Simulation Result 的語意。
+- 優先重用現有 CPU Kernel。
+- MPI 作為外層 Workload Partitioning。
+- 若目前使用 pthread，繼續使用 pthread，
+  不需要為 MPI Integration 強制改成 OpenMP。
+- 若已有 OpenMP Backend，可額外加入 Hybrid MPI + OpenMP。
+- 不影響其他組員的 GPU Backend。
+- 不覆蓋已完成的 Benchmark Results。
+- MPI 相關修改必須可以獨立編譯與執行。
+- 每項 MPI Optimization 都必須獨立測量。
+- 所有版本必須與 V0 Scalar Output 完全一致。
+- 所有測試必須記錄時間與記憶體使用量。
+- 每完成一項實驗，立即更新 CSV 與 Markdown 文件。
+- 即使 MPI 版本變慢，也必須保留結果及分析原因。
+- 不得捏造任何未實際執行的 Benchmark 數據。
+- 若目前環境無法執行 Multi-node MPI，
+  必須完成可執行的程式、測試腳本及 SLURM Scripts，
+  並明確記錄尚未執行的實驗。
+
+---
+
+## 3. MPI Parallelization Strategy
+
+由於目前處理的是 Combinational AIG，
+不同 Input Patterns 之間不存在 Dependency。
+
+MPI 應優先採用 Pattern-level Parallelization。
+
+每個 MPI Rank：
+
+1. 持有相同的 AIG Circuit Structure。
+2. 負責不同範圍的 Packed Patterns。
+3. 使用既有 CPU Backend 執行 Local Simulation。
+4. 產生自己的 Local Output Buffer。
+5. 最後收集或驗證 Global Simulation Results。
+
+避免：
+
+- 每個 Gate 執行 MPI Communication。
+- 每個 Level 執行不必要的 MPI Barrier。
+- 將每個 Pattern 個別傳送。
+- 在 Word Loop 內呼叫 MPI。
+- 每次 Simulation 重複傳送不變的 Circuit Metadata。
+- 不必要的 Intermediate Simulation Buffer Communication。
+
+優先使用 Packed Word 或 Pattern Tile 作為
+MPI Workload Distribution Unit。
+
+同時注意：
+
+- Pattern Count 不一定是 64 的倍數。
+- nWords 不一定可以被 MPI Rank Count 整除。
+- Tile Count 不一定可以被 MPI Rank Count 整除。
+- MPI Rank Count 可能大於 Tile Count。
+- 最後一個 Tile 可能不完整。
+- 可能存在 Local Word Count 為 0 的 Rank。
+
+---
+
+## 4. Suggested MPI Architecture
+
+新增或沿用以下檔案架構：
+
+src/mpi/
+    mpi_main.cpp
+    mpi_simulator.cpp
+    mpi_partition.cpp
+    mpi_static.cpp
+    mpi_dynamic.cpp
+    mpi_weighted.cpp
+    mpi_hybrid.cpp
+    mpi_communication.cpp
+
+include/mpi/
+    mpi_simulator.hpp
+    mpi_partition.hpp
+    mpi_scheduler.hpp
+    mpi_config.hpp
+
+benchmarks/
+    benchmark_mpi.cpp
+    run_mpi_benchmark.py
+    run_mpi_scalability.py
+    run_mpi_scheduling.py
+    run_mpi_hybrid.py
+    collect_mpi_results.py
+    plot_mpi_results.py
+
+scripts/
+    mpi_single_node.sh
+    mpi_multi_node.sh
+    mpi_hybrid.sh
+    mpi_big.sh
+    mpi_little.sh
+    mpi_mixed.sh
+    mpi_scalability.sbatch
+
+results/mpi/
+    raw/
+    summary/
+    figures/
+    logs/
+
+docs/
+    MPI_OPTIMIZATION.md
+    MPI_EXPERIMENT_LOG.md
+    MPI_BENCHMARK_REPORT.md
+    MPI_REPRODUCIBILITY.md
+
+若現有 Repository 已經有適合的架構，
+優先整合現有程式，避免不必要的重複實作。
+
+---
+
+# 5. MPI Implementation Versions
+
+依序完成以下版本。
+
+## M0 — Existing CPU Baseline
+
+保留現有的：
+
+- Serial Scalar
+- Bit Packing
+- Single-thread SIMD
+- SIMD + Groups
+- Optimized pthread Backend
+
+作為 MPI 實驗的比較基準。
+
+定義兩種主要 Baseline：
+
+M0.1：
+    Optimized Single-thread CPU
+
+M0.2：
+    Optimized Multi-thread CPU
+
+同時新增：
+
+M0.3：
+    MPI Rank = 1
+    Threads = 1
+
+M0.4：
+    MPI Rank = 1
+    Threads = Available CPU Cores
+
+用於測量引入 MPI Runtime 與 MPI Wrapper
+本身所產生的額外成本。
+
+---
+
+## M1 — MPI Static Partitioning
+
+實作最基礎的 MPI-only Simulation。
+
+每個 MPI Rank 只使用一個 CPU Thread，
+並使用相同的 SIMD Kernel。
+
+使用 Packed Word 作為工作分配單位。
+
+參考：
+
+    size_t start = nWords * rank / world_size;
+    size_t end = nWords * (rank + 1) / world_size;
+
+    size_t local_words = end - start;
+
+要求：
+
+- 確保所有 Words 恰好執行一次。
+- 確保不同 MPI Ranks 沒有重疊寫入。
+- 正確處理剩餘 Words。
+- 避免整數乘法 Overflow。
+- 支援不同 Rank 擁有不同 Local Word Count。
+- 每個 Rank 使用 Local Simulation Buffer。
+- 不配置不必要的完整 Global Intermediate Buffer。
+
+MPI Rank 0 負責：
+
+- Parsing Circuit
+- 準備 Input Patterns
+- 分配工作
+- 收集 Output
+- Correctness Verification
+- 寫入 Benchmark Results
+
+其他 Ranks 負責：
+
+- 接收必要的 Circuit Metadata
+- 接收或建立 Local Inputs
+- Local Simulation
+- 回傳 Local Outputs
+
+使用：
+
+- MPI_Init 或 MPI_Init_thread
+- MPI_Comm_rank
+- MPI_Comm_size
+- MPI_Bcast
+- MPI_Scatterv
+- MPI_Gatherv
+- MPI_Reduce
+- MPI_Wtime
+- MPI_Finalize
+
+### Circuit Distribution
+
+優先由 Rank 0 Parse Circuit，
+接著廣播：
+
+- Number of Nodes
+- Number of Gates
+- Number of Primary Inputs
+- Number of Primary Outputs
+- Gate Metadata
+- Input Node IDs
+- Output Literals
+- Necessary Execution Plan
+
+不可直接傳送包含 Pointer 或 std::vector
+內部地址的 C++ Objects。
+
+使用明確的 Serialization、
+Contiguous POD Arrays 或 MPI Datatypes。
+
+### Input and Output Distribution
+
+目前 Simulation Data Layout 為：
+
+    values[node_id * nWords + word_id]
+
+必須注意 Node-major Layout 下，
+不同 Pattern Range 不一定在記憶體中連續。
+
+不能直接對完整 Node-major Input Buffer
+使用一次普通 MPI_Scatterv，
+除非資料已完成適當的重新排列。
+
+實作正確的 Input Distribution 與 Output Collection。
+
+優先建立以下其中一種正確方法：
+
+1. Pack 成 Rank-major Communication Buffer。
+2. 逐個 Primary Input / Output 分配。
+3. MPI Derived Datatype。
+
+額外比較不同方法的 Communication Overhead。
+
+傳送 uint64_t 時使用合適的 MPI Datatype。
+
+若 Count 或 Displacement 超過 int 可表示範圍，
+使用 Large-count API 或分批傳送。
+
+記錄：
+
+- Circuit Broadcast Time
+- Input Packing Time
+- Input Scatter Time
+- Local Computation Time
+- Output Gather Time
+- Output Reordering Time
+- Total Execution Time
+
+---
+
+## M2 — MPI Communication Optimization
+
+在 M1 基礎上，
+分別測試以下 Communication Optimization。
+
+### M2.1 — Circuit Metadata Reuse
+
+將 Circuit Broadcast 移至初始化階段。
+
+同一個 Circuit 進行多次 Benchmark 時，
+避免重複傳送未改變的 Gate Metadata。
+
+同時記錄：
+
+- First-run Time
+- Repeated-run Time
+- Communication Time Reduction
+
+### M2.2 — Communication Buffer Reuse
+
+- 預先配置 Send Buffer 與 Receive Buffer。
+- 重複使用 Communication Buffers。
+- 避免每輪重新 Allocation。
+- 記錄 Buffer Reuse 對時間與記憶體的影響。
+
+### M2.3 — Distributed Input Generation
+
+若 Benchmark 使用 Random Patterns，
+額外實作每個 Rank 自行生成 Local Patterns 的版本。
+
+使用固定 Seed 及 Global Pattern Index，
+確保不同 Rank Count 下生成完全相同的 Input Patterns。
+
+要求：
+
+- 不可單純使用 seed + rank，
+  導致不同 MPI Rank Count 使用不同測資。
+- 每個 Global Pattern 必須具備 Deterministic Identity。
+- 正確性必須與 Centralized Input Generation 一致。
+
+比較：
+
+- Centralized Input + Scatter
+- Distributed Input Generation
+
+分別記錄：
+
+- Input Generation Time
+- Communication Time
+- Peak Memory Usage
+- End-to-End Time
+
+注意 Distributed Input Generation
+僅適用於可重建輸入的 Benchmark。
+
+不得將省略實際外部 Input Transfer 的結果
+直接視為一般 Input Distribution 的等價加速。
+
+### M2.4 — Communication Layout Comparison
+
+比較：
+
+- Rank-major Packed Communication Buffer
+- Per-PI Scatter / Per-PO Gather
+- MPI Derived Datatype
+
+固定相同 Simulation Kernel 與 Input Patterns。
+
+記錄：
+
+- Packing Time
+- MPI Communication Time
+- Unpacking Time
+- Temporary Memory Usage
+- Total Execution Time
+
+---
+
+## M3 — Hybrid MPI + pthread
+
+在每個 MPI Rank 內，
+呼叫既有的 pthread CPU Backend。
+
+MPI 負責跨 Process / Node 的工作量分配。
+pthread 負責每個 Rank 內的 Pattern Tile 分配。
+
+使用：
+
+    MPI_Init_thread(
+        &argc,
+        &argv,
+        MPI_THREAD_FUNNELED,
+        &provided
+    );
+
+確認 provided 符合需求。
+
+只有初始化 MPI 的主 Thread 呼叫 MPI Functions，
+其他 pthread Workers 負責 Simulation。
+
+要求：
+
+- 重用現有 SIMD Kernel。
+- 重用既有 GROUPS 實作。
+- 重用 Pattern Tiling。
+- 重用 Thread-local Buffer。
+- 支援 Static 與 Dynamic pthread Scheduling。
+- 避免每個 Tile 重複建立 pthread。
+- 優先重用現有 Thread Pool。
+- 不允許 CPU Oversubscription。
+- 記錄 CPU Affinity。
+- 記錄每個 Rank 使用的實際 CPU Core 數量。
+- 記錄每個 Rank 的 Hostname。
+
+測試不同 MPI Ranks 與 Threads 組合。
+
+假設單一節點有 16 個可用 Physical Cores：
+
+| MPI Ranks | Threads per Rank | Total Workers |
+|-----------|------------------|---------------|
+| 1         | 16               | 16            |
+| 2         | 8                | 16            |
+| 4         | 4                | 16            |
+| 8         | 2                | 16            |
+| 16        | 1                | 16            |
+
+依照實際硬體調整。
+
+比較：
+
+- pthread-only
+- MPI-only
+- Hybrid MPI + pthread
+
+研究：
+
+- MPI Process Overhead
+- Shared Memory vs Distributed Memory
+- Cache Sharing
+- Circuit Metadata Duplication
+- Thread Synchronization
+- Memory Bandwidth
+- NUMA Locality
+- Aggregate Memory Consumption
+
+若現有 CPU Backend 支援 OpenMP，
+額外加入 MPI + OpenMP 作為比較。
+
+---
+
+## M4 — MPI Weighted Static Scheduling
+
+研究 Heterogeneous CPU Nodes 的工作量分配。
+
+目標環境包含：
+
+- big
+- little
+- mixed
+
+使用 Calibration 測量每個 Rank 的 Simulation Throughput。
+
+定義：
+
+    throughput[i] =
+        calibration_patterns / compute_time[i]
+
+透過 MPI_Allgather 收集各 Rank 的 Throughput。
+
+根據 Throughput 分配：
+
+    workload[i] =
+        total_tiles * throughput[i]
+        / sum(throughput)
+
+要求：
+
+- 使用完整 Tile 作為分配單位。
+- 正確處理 Fractional Remainder。
+- 所有 Rank 工作量加總必須等於 Total Tiles。
+- 不允許重複或遺漏任何 Tile。
+- 各 Rank 分配連續的 Pattern Range。
+- 記錄 Calibration Time。
+- 記錄每個 Rank 的 Predicted Workload。
+- 記錄每個 Rank 的 Actual Execution Time。
+- 記錄每個 Rank 的 Actual Throughput。
+- 校正資料與最終測試資料分開。
+- 避免使用 Benchmark 最佳結果作為預知資訊。
+
+比較以下版本：
+
+M4.0：Equal Static Partition
+M4.1：Hardware-based Weighted Static
+M4.2：Calibration-based Weighted Static
+
+Hardware-based Weight 可以參考：
+
+- Core Count
+- SIMD Support
+- CPU Type
+- 可用的 CPU Resources
+
+所有權重必須清楚記錄來源及假設。
+
+主要研究：
+
+- Heterogeneous Load Balancing
+- Calibration Overhead
+- Prediction Error
+- Tail Effect
+- Maximum Rank Execution Time
+
+---
+
+## M5 — MPI Dynamic Workload Scheduling
+
+實作 MPI Master-Worker Dynamic Scheduling。
+
+由 Rank 0 管理 Task Queue，
+其餘 MPI Ranks 作為 Workers。
+
+Worker 完成目前工作後，
+向 Master 請求下一批 Pattern Tiles。
+
+Task Metadata 至少包含：
+
+    task_id
+    start_word
+    word_count
+    tile_count
+
+建立明確的 MPI Message Tags：
+
+    REQUEST
+    ASSIGN
+    RESULT
+    TERMINATE
+
+要求：
+
+- 每個 Task 恰好執行一次。
+- 不可遺漏最後一批 Tasks。
+- 正確處理沒有工作可分配的 Rank。
+- 確保所有 Workers 可以正常結束。
+- 避免 Blocking Communication 造成 Deadlock。
+- 避免 Master 等待指定 Rank 才能處理其他 Worker。
+- 可使用 MPI_ANY_SOURCE。
+- 記錄 Master Scheduling Overhead。
+- 記錄每個 Rank 實際取得的工作量。
+- 記錄每個 Rank 的 Idle Time。
+- 記錄 Task Dispatch 次數。
+- 記錄總 Communication Volume。
+
+測試：
+
+    MPI_CHUNK_SIZE = {
+        1, 2, 4, 8, 16, 32, 64, 128
+    }
+
+單位為 Pattern Tiles。
+
+### M5.1 — Dedicated Master
+
+Rank 0 專門負責 Scheduling，
+其他 Ranks 負責 Simulation。
+
+### M5.2 — Computing Master
+
+Rank 0 同時參與 Simulation 與 Scheduling。
+
+避免 Rank 0 長時間執行 Computation，
+導致其他 Workers 無法取得新工作。
+
+可使用非阻塞 Communication 或定期 Polling。
+
+比較 Dedicated Master 與 Computing Master。
+
+注意 Dedicated Master 使用較少的 Compute Workers，
+實驗必須同時記錄：
+
+- Total Allocated Cores
+- Active Compute Workers
+- Master CPU Resources
+
+避免不公平的 Speedup 比較。
+
+### M5.3 — Adaptive Chunk Size
+
+嘗試依照剩餘 Task 數量、
+各 Rank 已測量的 Throughput，
+動態決定下一次派發的 Chunk Size。
+
+初期使用較大的 Chunk，
+降低 Communication Overhead。
+
+後期縮小 Chunk，
+降低 Tail Effect。
+
+比較：
+
+- Fixed Chunk Size
+- Guided Chunk Size
+- Throughput-aware Chunk Size
+
+---
+
+## M6 — Hierarchical Dynamic Scheduling
+
+結合 MPI 與 pthread 兩個層級的工作分配。
+
+MPI Level：
+
+- Static
+- Weighted Static
+- Dynamic
+
+pthread Level：
+
+- Static
+- Dynamic Atomic Queue
+
+比較以下六種組合：
+
+| Version | MPI Scheduling | pthread Scheduling |
+|---------|----------------|-------------------|
+| M6.0    | Static         | Static            |
+| M6.1    | Static         | Dynamic           |
+| M6.2    | Weighted       | Static            |
+| M6.3    | Weighted       | Dynamic           |
+| M6.4    | Dynamic        | Static            |
+| M6.5    | Dynamic        | Dynamic           |
+
+分開控制：
+
+    MPI_CHUNK_SIZE
+    THREAD_CHUNK_SIZE
+    TILE_WORDS
+    GROUPS
+    THREADS_PER_RANK
+
+研究：
+
+- 兩層 Dynamic Scheduling 是否產生額外成本。
+- MPI Dynamic 是否已經足以解決 Load Imbalance。
+- pthread Dynamic 是否仍具有額外效益。
+- 不同 Task Granularity 的影響。
+- Communication 與 Synchronization 的交互作用。
+
+---
+
+## M7 — Non-blocking MPI Communication
+
+在 Blocking MPI 正確運作後，
+額外研究 Communication-Computation Overlap。
+
+使用以下 MPI Functions：
+
+- MPI_Isend
+- MPI_Irecv
+- MPI_Test
+- MPI_Wait
+- MPI_Waitall
+- MPI_Iscatterv
+- MPI_Igatherv
+
+根據實際架構選擇適合的操作。
+
+實作 Double Buffering。
+
+當 CPU 正在計算 Batch k 時，
+嘗試接收 Batch k+1 的資料，
+並傳送已完成 Batch k-1 的結果。
+
+要求：
+
+- 確保未完成的 MPI Request 不會引用已覆寫的 Buffer。
+- 正確管理 Send Buffer 與 Receive Buffer Lifetime。
+- 不同 Batch 的 Output 必須回到正確位置。
+- 測量額外 Double Buffer Memory Usage。
+- 確認 MPI Runtime 是否提供足夠的 Communication Progress。
+- 不可僅因使用 Non-blocking API 就宣稱已經成功 Overlap。
+
+比較：
+
+M7.0：Blocking MPI
+M7.1：Non-blocking MPI
+M7.2：Non-blocking MPI + Double Buffering
+
+記錄：
+
+- Total Time
+- Communication Time
+- MPI Wait Time
+- Compute Time
+- Overlap 效果
+- Additional Memory Usage
+
+---
+
+## M8 — NUMA-aware MPI Hybrid Optimization
+
+若硬體具有多個 NUMA Domains，
+比較以下配置：
+
+- One MPI Rank per Node
+- One MPI Rank per Socket
+- One MPI Rank per NUMA Domain
+- One MPI Rank per Core
+
+每個 Rank 內再分配 pthread Workers。
+
+使用合理的 CPU Binding 與 Memory First-touch Policy。
+
+要求：
+
+- 記錄 CPU Affinity。
+- 記錄 NUMA Topology。
+- 避免不同 Rank 重複綁定相同 CPU Cores。
+- Thread-local Buffer 由實際使用的 Thread 初始化。
+- 比較 Local Memory 與 Remote Memory Access。
+- 記錄不同 Process 數量的 Circuit Metadata Duplication。
+
+若硬體只有單一 NUMA Domain，
+標記為不適用，不需要產生虛構實驗結果。
+
+---
+
+# 6. MPI Benchmark Experiments
+
+採用 Controlled Variable Experiments。
+
+每次固定其他參數，
+只改變一個主要因素。
+
+## Experiment MPI-A — Single-node Comparison
+
+固定總 CPU Core 數量。
+
+比較：
+
+- pthread-only
+- MPI-only
+- MPI + pthread
+- MPI + OpenMP（若已有）
+
+MPI Rank Count：
+
+    {1, 2, 4, 8, 16, ...}
+
+Threads per Rank：
+
+    total_available_cores / mpi_ranks
+
+主要研究不同 Process 與 Thread 組合的效能差異。
+
+## Experiment MPI-B — Strong Scaling
+
+固定總 Problem Size。
+
+固定：
+
+- Circuit
+- Total Pattern Count
+- SIMD Kernel
+- GROUPS
+- TILE_WORDS
+
+改變：
+
+    Nodes = {1, 2, 4, 8, ...}
+
+每個 Node 固定使用相同數量的 CPU Cores。
+
+記錄：
+
+- Total Execution Time
+- Computation Time
+- Communication Time
+- Speedup
+- Parallel Efficiency
+- Memory Usage
+
+## Experiment MPI-C — Weak Scaling
+
+固定每個 Compute Rank 的 Pattern Count，
+並固定每個 Rank 的 Thread Count。
+
+例如：
+
+| Ranks | Patterns per Rank | Total Patterns |
+|-------|-------------------|----------------|
+| 1     | 65536             | 65536          |
+| 2     | 65536             | 131072         |
+| 4     | 65536             | 262144         |
+| 8     | 65536             | 524288         |
+
+研究 Problem Size 與 Resource 同時增加時，
+Execution Time 是否維持穩定。
+
+## Experiment MPI-D — Pattern Count Crossover
+
+測試：
+
+    PATTERNS = {
+        64,
+        256,
+        1024,
+        4096,
+        16384,
+        65536,
+        262144,
+        1048576
+    }
+
+比較：
+
+- Single-thread CPU
+- pthread
+- MPI
+- Hybrid MPI + pthread
+
+找出 MPI 開始具有加速效益的 Pattern Count。
+
+## Experiment MPI-E — Circuit Size Sensitivity
+
+根據實際 EPFL Circuit Statistics，
+選擇 Small、Medium、Large Circuits。
+
+研究：
+
+- Gate Count
+- PI / PO Count
+- Circuit Depth
+- Level Width
+- Memory Footprint
+
+對 MPI Scalability 的影響。
+
+額外計算：
+
+    Compute_Communication_Ratio =
+        gate_count / (pi_count + po_count)
+
+將此比例作為分析特徵，
+不要直接視為實測 Communication Intensity。
+
+## Experiment MPI-F — Heterogeneous Nodes
+
+若 Cluster 支援，使用：
+
+    big
+    little
+    mixed
+
+分別測試：
+
+- Static
+- Weighted Static
+- Dynamic
+- Adaptive Dynamic
+
+比較相同資源配置下：
+
+- Execution Time
+- Load Balance Efficiency
+- Maximum Rank Time
+- Idle Time
+- Communication Overhead
+- Throughput
+- Memory Usage
+
+記錄每個 Rank 的實際 Hostname
+及 CPU Model。
+
+不可只依 Partition Name 推定硬體種類。
+
+## Experiment MPI-G — Dynamic Chunk Size
+
+固定其他參數。
+
+改變：
+
+    MPI_CHUNK_SIZE = {
+        1, 2, 4, 8, 16, 32, 64, 128
+    }
+
+記錄：
+
+- Task Dispatch Count
+- Master Overhead
+- Worker Idle Time
+- Communication Volume
+- Maximum Rank Time
+- Load Balance Efficiency
+
+## Experiment MPI-H — Hybrid Scheduling
+
+比較：
+
+    MPI Scheduling × pthread Scheduling
+
+並額外測試：
+
+    MPI_CHUNK_SIZE × THREAD_CHUNK_SIZE
+
+使用 Heatmap 分析兩層 Scheduling 的交互作用。
+
+## Experiment MPI-I — Communication Optimization
+
+比較：
+
+- Blocking MPI
+- Non-blocking MPI
+- Double Buffering
+- Centralized Input Generation
+- Distributed Input Generation
+- Different Communication Layouts
+
+固定可比較版本的 Global Input Patterns 與輸出需求。
+
+## Experiment MPI-J — Memory Scalability
+
+研究以下因素：
+
+- MPI Rank Count
+- Threads per Rank
+- Tile Size
+- Buffer Recycling
+- Circuit Metadata Duplication
+- Communication Buffers
+
+比較：
+
+- Peak Memory per Rank
+- Maximum Rank Memory
+- Aggregate Memory
+- Per-node Memory
+- Intermediate Buffer Usage
+
+## Experiment MPI-K — Final Ablation Study
+
+從最佳 MPI Hybrid Backend 開始，
+每次移除一個 Optimization。
+
+比較：
+
+- Full Optimized Hybrid
+- Without Groups
+- Without SIMD
+- Without Pattern Tiling
+- Without Buffer Recycling
+- Without Weighted Scheduling
+- Without Dynamic Scheduling
+- Without Communication Overlap
+- Without pthread
+- Without MPI
+
+清楚記錄每項修改對時間及記憶體的影響。
+
+不要將不同總核心數量的結果
+直接解讀成單一 Optimization 的效益。
+
+---
+
+# 7. MPI Timing Measurement
+
+使用 MPI_Wtime() 測量 MPI Application Time。
+
+參考：
+
+    MPI_Barrier(MPI_COMM_WORLD);
+
+    double start = MPI_Wtime();
+
+    run_simulation();
+
+    double local_time = MPI_Wtime() - start;
+
+    double global_time = 0;
+
+    MPI_Reduce(
+        &local_time,
+        &global_time,
+        1,
+        MPI_DOUBLE,
+        MPI_MAX,
+        0,
+        MPI_COMM_WORLD
+    );
+
+以所有 MPI Ranks 中最長的完整 Execution Time
+作為 Distributed Execution Time。
+
+不要使用 Average Rank Time 作為整體執行時間。
+
+分開記錄：
+
+- MPI Initialization Time
+- Parsing Time
+- Circuit Serialization Time
+- Circuit Broadcast Time
+- Allocation Time
+- Input Generation Time
+- Packing Time
+- Scatter Time
+- Calibration Time
+- Local Simulation Time
+- Scheduling Time
+- MPI Wait Time
+- Gather Time
+- Output Processing Time
+- Verification Time
+- End-to-End Time
+
+同時記錄每個 Rank 的：
+
+- Minimum Time
+- Maximum Time
+- Average Time
+- Standard Deviation
+
+不要將各階段獨立取得的 Maximum Rank Time
+直接相加當作整體 End-to-End Time。
+
+不同階段可能由不同 Rank 最晚完成，
+且 Non-blocking Communication 可能發生重疊。
+
+預設：
+
+    Warmup = 3
+    Repeat = 10
+    Seed = 42
+
+對昂貴的 Multi-node 實驗，
+可先使用較少次數進行探索，
+再對重要設定進行完整重複測量。
+
+記錄所有實際使用的 Repeat Count。
+
+---
+
+# 8. MPI Memory Measurement
+
+每個 MPI Rank 獨立記錄：
+
+- Current RSS
+- Peak RSS
+- Circuit Metadata Bytes
+- Local Input Bytes
+- Local Output Bytes
+- Intermediate Buffer Bytes
+- Thread-local Buffer Bytes
+- Send Buffer Bytes
+- Receive Buffer Bytes
+- Double Buffer Bytes
+- Padding Bytes
+- Execution Plan Bytes
+
+使用：
+
+- getrusage(RUSAGE_SELF)
+- /proc/self/status
+- /proc/self/smaps_rollup
+- SLURM Accounting（若可用）
+
+透過 MPI_Reduce 或 MPI_Gather 收集：
+
+    Maximum Rank Peak RSS
+    Minimum Rank Peak RSS
+    Average Rank Peak RSS
+    Sum of Rank Peak RSS
+    Total Explicit Allocated Bytes
+
+特別區分：
+
+1. 每個 Rank 的 Peak RSS。
+2. 所有 Rank Peak RSS 的加總。
+3. 同一時間點的 Aggregate Resident Memory。
+4. 每個 Node 的實際 Memory Consumption。
+5. Shared Pages 可能造成的重複計算。
+
+Sum of Rank Peak RSS 不一定等於
+真實的同時 Peak Memory。
+
+若可取得 PSS 或 Job Cgroup Memory Peak，
+額外提供相關數據。
+
+不要將單一 Rank 的 /usr/bin/time -v 結果
+直接當成整個 MPI Job 的 Memory Usage。
+
+執行大型 Benchmark 前，
+預估所有 Ranks 與 Threads 的總記憶體需求，
+避免 OOM 或 Swap 影響測量。
+
+---
+
+# 9. MPI Performance Metrics
+
+計算以下指標。
+
+## Speedup
+
+    Speedup(p) = T(1) / T(p)
+
+## Strong Scaling Efficiency
+
+    Efficiency(p) = Speedup(p) / p
+
+p 必須清楚定義為 Rank Count、
+Compute Worker Count 或相對資源倍數。
+
+Hybrid Experiment 必須同時記錄：
+
+    Total Workers =
+        MPI Ranks * Threads per Rank
+
+若使用 Dedicated Master，
+額外記錄實際參與 Simulation 的 Worker Count。
+
+## Weak Scaling Efficiency
+
+    Weak Efficiency =
+        T(1, P) / T(p, p * P)
+
+## Aggregate Throughput
+
+    Throughput =
+        Total Patterns / Global Execution Time
+
+## Gate Evaluation Throughput
+
+    GEPS =
+        Gate Count * Total Patterns
+        / Global Execution Time
+
+## Load Balance Efficiency
+
+    LBE =
+        sum(rank_compute_time)
+        / (active_compute_ranks * max(rank_compute_time))
+
+將 Dedicated Master 排除於 Compute Rank 統計之外，
+並另外報告其資源成本。
+
+## Load Imbalance
+
+    Imbalance =
+        max(rank_compute_time)
+        / mean(rank_compute_time)
+
+## Communication Ratio
+
+    Communication Ratio =
+        Communication Time / Total Time
+
+對 Non-blocking MPI，
+清楚說明使用的是 MPI API Time、
+Exposed Wait Time 或其他定義。
+
+## Memory Reduction
+
+    Memory Reduction =
+        1 - optimized_memory / baseline_memory
+
+## Weighted Scheduling Prediction Error
+
+    Relative Error =
+        abs(predicted_time - actual_time)
+        / actual_time
+
+## Communication Volume
+
+記錄：
+
+- Logical Payload Bytes
+- Actual MPI Send Counts
+- Actual MPI Receive Counts
+- Broadcast Payload
+- Scatter Payload
+- Gather Payload
+- Scheduling Metadata Payload
+
+若無法取得實際 Network Traffic，
+不得將 Logical Payload 當作實際 Network Traffic。
+
+---
+
+# 10. MPI Benchmark CLI
+
+提供統一的執行介面。
+
+例如：
+
+    mpirun -np 4 ./benchmark_mpi \
+        --circuit benchmarks/adder.aig \
+        --patterns 65536 \
+        --threads 8 \
+        --simd avx2 \
+        --groups 4 \
+        --tile-words 64 \
+        --mpi-schedule weighted \
+        --mpi-chunk 16 \
+        --thread-schedule dynamic \
+        --thread-chunk 4 \
+        --communication blocking \
+        --warmup 3 \
+        --repeat 10 \
+        --seed 42 \
+        --verify \
+        --csv results/mpi/raw/timing.csv
+
+必須支援：
+
+- Circuit
+- Pattern Count
+- Thread Count
+- SIMD Type
+- GROUPS
+- TILE_WORDS
+- MPI Scheduling
+- MPI Chunk Size
+- Thread Scheduling
+- Thread Chunk Size
+- Communication Method
+- Input Distribution Method
+- Buffer Recycling
+- Warmup
+- Repeat
+- Random Seed
+- Correctness Verification
+- CSV Output
+
+若使用 SLURM，提供等價的 srun 執行方式。
+
+---
+
+# 11. SLURM Experiment Scripts
+
+請檢查目前 Cluster 的實際 SLURM Configuration，
+建立相容的執行腳本。
+
+可參考先前環境的 Partitions：
+
+    big
+    little
+    mixed
+
+例如：
+
+    srun -p big \
+         -N1 \
+         -n4 \
+         -c1 \
+         ./benchmark_mpi \
+         --threads 1
+
+Hybrid：
+
+    srun -p big \
+         -N2 \
+         -n2 \
+         --ntasks-per-node=1 \
+         -c8 \
+         --cpu-bind=cores \
+         ./benchmark_mpi \
+         --threads 8
+
+Mixed：
+
+    srun -p mixed \
+         -N2 \
+         -n2 \
+         --ntasks-per-node=1 \
+         -c4 \
+         ./benchmark_mpi \
+         --threads 4 \
+         --mpi-schedule weighted
+
+以上為參考指令，
+需要根據實際 Cluster 可用資源、
+MPI Plugin、Partition Limits 與 CPU Binding 調整。
+
+要求：
+
+- 檢查 srun 與 MPI Runtime 相容性。
+- 記錄 SLURM_JOB_ID。
+- 記錄 SLURM_NODELIST。
+- 記錄 MPI Rank Mapping。
+- 記錄每個 Rank 的 CPU Affinity。
+- 不在 Login Node 執行大量 Benchmark。
+- 不超過已分配的 CPU Resources。
+- 不假設所有 Nodes 都支援相同 SIMD ISA。
+- 在異質節點使用安全的 ISA Dispatch。
+- 若使用共同 ISA 比較，固定相同 SIMD Version。
+- 若使用各節點最佳 ISA，獨立列為另一組實驗。
+
+提供可重複執行的：
+
+    scripts/run_mpi_static.sh
+    scripts/run_mpi_hybrid.sh
+    scripts/run_mpi_dynamic.sh
+    scripts/run_mpi_weighted.sh
+    scripts/run_mpi_strong_scaling.sh
+    scripts/run_mpi_weak_scaling.sh
+    scripts/run_mpi_memory.sh
+    scripts/run_mpi_all.sh
+
+---
+
+# 12. MPI Data Recording
+
+所有實驗結果獨立保存。
+
+至少產生：
+
+results/mpi/raw/
+    timing.csv
+    memory.csv
+    rank_stats.csv
+    thread_stats.csv
+    communication.csv
+    correctness.csv
+    hardware.csv
+
+results/mpi/summary/
+    mpi_summary.csv
+    hybrid_summary.csv
+    strong_scaling.csv
+    weak_scaling.csv
+    scheduling_summary.csv
+    communication_summary.csv
+    memory_summary.csv
+    heterogeneous_summary.csv
+    ablation_summary.csv
+    best_config.csv
+
+每筆 Benchmark Data 至少包含：
+
+    run_id
+    timestamp
+    git_commit
+    job_id
+    partition
+    hostname
+    cpu_model
+    circuit
+    implementation
+    gate_count
+    node_count
+    pi_count
+    po_count
+    depth
+    pattern_count
+    node_count_allocated
+    mpi_ranks
+    ranks_per_node
+    threads_per_rank
+    total_workers
+    active_compute_workers
+    simd
+    groups
+    tile_words
+    mpi_schedule
+    mpi_chunk
+    thread_schedule
+    thread_chunk
+    communication_method
+    input_distribution
+    repeat_id
+    broadcast_ms
+    calibration_ms
+    scatter_ms
+    compute_ms
+    scheduling_ms
+    wait_ms
+    gather_ms
+    total_ms
+    throughput
+    geps
+    speedup
+    parallel_efficiency
+    load_balance_efficiency
+    peak_rank_rss_mib
+    sum_rank_peak_rss_mib
+    explicit_allocated_bytes
+    correctness
+    status
+
+每個 Rank 獨立記錄：
+
+    run_id
+    rank
+    hostname
+    cpu_model
+    assigned_words
+    assigned_patterns
+    assigned_tiles
+    completed_tasks
+    compute_ms
+    communication_ms
+    wait_ms
+    idle_ms
+    local_throughput
+    peak_rss_mib
+    predicted_throughput
+    prediction_error
+
+避免多個 MPI Ranks 同時寫入相同 CSV 造成資料損壞。
+
+建議由 Rank 0 統一收集後寫入，
+或各 Rank 使用獨立檔案後合併。
+
+---
+
+# 13. MPI Visualization
+
+產生以下圖表：
+
+01. pthread vs MPI vs Hybrid Execution Time
+02. pthread vs MPI vs Hybrid Memory Usage
+03. MPI Strong Scaling
+04. MPI Weak Scaling
+05. MPI Parallel Efficiency
+06. Throughput vs MPI Rank Count
+07. Communication vs Computation Time
+08. MPI Communication Breakdown
+09. Execution Time vs Pattern Count
+10. MPI Performance Crossover
+11. MPI Ranks × Threads Heatmap
+12. Per-rank Workload Distribution
+13. Per-rank Execution Time
+14. Per-rank Peak RSS
+15. Aggregate Memory Usage
+16. Static vs Weighted vs Dynamic
+17. big vs little vs mixed
+18. Dynamic Chunk Size Sensitivity
+19. Load Balance Efficiency
+20. Worker Idle Time
+21. MPI Scheduling × pthread Scheduling
+22. MPI Chunk × pthread Chunk Heatmap
+23. Blocking vs Non-blocking Communication
+24. Communication Overlap
+25. Final MPI Ablation Study
+
+要求：
+
+- 使用一致的配色與單位。
+- 輸出 PNG 與 SVG。
+- PNG 至少 200 DPI。
+- 適合 Markdown 及期末簡報使用。
+- 顯示平均值、Median 或必要的 Error Bars。
+- 標示固定的 CPU Resources。
+- 不混合不同 CPU 環境的數據。
+- 缺少實測數據的圖表標為 Pending。
+
+---
+
+# 14. MPI Documentation
+
+使用繁體中文撰寫文件，
+保留英文技術名詞。
+
+每完成一個 MPI Version，
+立即更新文件與實驗紀錄。
+
+## docs/MPI_OPTIMIZATION.md
+
+每個版本記錄：
+
+1. Motivation
+2. Previous Implementation
+3. Bottleneck
+4. MPI Parallelization Strategy
+5. Modified Files
+6. Modified Functions
+7. Before / After Code
+8. Data Distribution
+9. Communication Pattern
+10. Memory Layout
+11. Time Complexity
+12. Space Complexity
+13. Correctness
+14. Experimental Results
+15. Performance Analysis
+16. Limitations
+
+使用 Mermaid 描述：
+
+- MPI Static Partition
+- MPI Hybrid Architecture
+- Master-Worker Scheduling
+- Weighted Static Scheduling
+- Double Buffer Communication
+
+## docs/MPI_EXPERIMENT_LOG.md
+
+每次實驗使用以下格式：
+
+### Experiment ID
+
+### Objective
+
+### Hypothesis
+
+### Implementation Changes
+
+### Hardware Configuration
+
+### Controlled Variables
+
+### Manipulated Variables
+
+### Correctness Results
+
+### Execution Time
+
+| Version | Compute | Communication | Wait | Total | Speedup |
+|---------|---------|---------------|------|-------|---------|
+
+### Memory Usage
+
+| Version | Rank Peak RSS | Sum Peak RSS | Buffer Size |
+|---------|---------------|--------------|-------------|
+
+### Workload Distribution
+
+| Rank | Host | Tiles | Compute Time | Idle Time |
+|------|------|-------|--------------|-----------|
+
+### Analysis
+
+分析：
+
+- 是否有效加速。
+- MPI Communication 是否成為瓶頸。
+- 是否存在 Load Imbalance。
+- Memory Usage 是否增加。
+- SIMD Groups 是否仍有效。
+- Dynamic Scheduling 是否值得其成本。
+- Hybrid Architecture 是否比純 MPI 更有效率。
+- 結果是否符合原先假設。
+
+### Decision
+
+- Keep
+- Reject
+- Conditional
+- Further Investigation
+
+### Next Experiment
+
+## docs/MPI_BENCHMARK_REPORT.md
+
+整理：
+
+1. Background and Motivation
+2. MPI Architecture
+3. Pattern-level Distribution
+4. Hybrid MPI + pthread
+5. Static Scheduling
+6. Dynamic Scheduling
+7. Weighted Static Scheduling
+8. Heterogeneous CPU Experiments
+9. Strong Scaling
+10. Weak Scaling
+11. Memory Analysis
+12. Communication Analysis
+13. Ablation Study
+14. Performance Crossover
+15. Limitations
+16. Conclusion
+
+嵌入實際圖表與整理後的數據。
+
+同時更新原本的：
+
+    docs/CPU_OPTIMIZATION.md
+    docs/BENCHMARK_REPORT.md
+    docs/REPRODUCIBILITY.md
+
+加入 MPI 實驗摘要及相關文件連結。
+
+---
+
+# 15. Execution Priority
+
+Priority 1 — Required
+
+- MPI Build Environment
+- MPI Correctness Verification
+- MPI Static Partitioning
+- MPI-only Simulation
+- Hybrid MPI + pthread
+- Single-node Fixed-resource Comparison
+- Multi-node Strong Scaling
+- MPI Dynamic Scheduling
+- MPI Weighted Static Scheduling
+- Execution Time Measurement
+- Memory Measurement
+- Communication Breakdown
+- CSV Data
+- Markdown Experiment Log
+
+Priority 2 — Recommended
+
+- Weak Scaling
+- big / little / mixed Experiments
+- Hierarchical Dynamic Scheduling
+- Communication Buffer Reuse
+- Distributed Input Generation
+- Chunk Size Sensitivity
+- Performance Crossover
+- Hybrid Configuration Heatmap
+
+Priority 3 — Advanced
+
+- Non-blocking MPI
+- Double Buffering
+- Adaptive Chunk Size
+- Computing Master
+- NUMA-aware Optimization
+- MPI Derived Datatype Optimization
+
+先完成 Priority 1 的完整實作與實驗，
+再繼續執行其他可行項目。
+
+---
+
+# 16. Final Deliverables
+
+完成後必須提供：
+
+1. MPI-only Implementation。
+2. Hybrid MPI + pthread Implementation。
+3. Static Scheduling。
+4. Weighted Static Scheduling。
+5. Dynamic Scheduling。
+6. MPI Benchmark CLI。
+7. SLURM Scripts。
+8. Correctness Test Results。
+9. Raw Timing CSV。
+10. Raw Memory CSV。
+11. Per-rank Workload Statistics。
+12. Communication Statistics。
+13. Strong Scaling Results。
+14. Weak Scaling Results。
+15. Heterogeneous CPU Results。
+16. Performance Charts。
+17. Optimization Documentation。
+18. Experiment Log。
+19. Final MPI Benchmark Report。
+20. Reproducibility Guide。
+
+最終回覆須清楚回答：
+
+- MPI 是否比 pthread 快？
+- Hybrid MPI + pthread 是否比 MPI-only 快？
+- 最佳 MPI Rank Count 為多少？
+- 最佳 Threads per Rank 為多少？
+- MPI Communication 占總時間多少比例？
+- MPI 是否增加 Memory Consumption？
+- Dynamic Scheduling 是否有效？
+- Weighted Static 是否優於 Dynamic？
+- GROUPS 在 MPI 架構下是否仍具有加速效果？
+- 哪些 Circuit 與 Pattern Count 適合 MPI？
+- big、little、mixed 環境的結果有何不同？
+- MPI 是否值得整合到最終 CPU Backend？
+- 哪些實驗尚未執行及具體原因？
+
+所有結論必須以實際 Benchmark 數據為依據。
+
+請直接進行 Repository Inspection、Implementation、
+Compilation、Correctness Verification、Benchmark、
+Data Collection、Visualization 與 Documentation。
+
+不要只提供設計建議或範例程式。

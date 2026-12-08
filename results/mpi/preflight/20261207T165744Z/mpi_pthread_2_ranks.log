@@ -1,0 +1,3 @@
+rank=0 host=VICTUS words=1 thread_support=1 avx2=PASS peak_rss_kib=20356 affinity=0:1:2:3:4:5:6:7:8:9:10:11:12:13:14:15:
+MPI_PTHREAD_COLLECTIVES_65_PATTERNS=PASS ranks=2 elapsed_max_ms=0.151843
+rank=1 host=VICTUS words=1 thread_support=1 avx2=PASS peak_rss_kib=20580 affinity=0:1:2:3:4:5:6:7:8:9:10:11:12:13:14:15:

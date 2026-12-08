@@ -1,0 +1,34 @@
+--- v1/benchmarks/run_mpi_benchmark.py
++++ tile8/benchmarks/run_mpi_benchmark.py
+@@ -133,6 +133,7 @@
+     parser.add_argument('--warmup', type=int, default=3)
+     parser.add_argument('--repeat', type=int, default=10)
+     parser.add_argument('--experiment', help='Run just one named experiment')
++    parser.add_argument('--tile-words', type=int, default=64, help='Default tile size; explicit tiling experiments retain their own sizes')
+     args = parser.parse_args()
+     stamp = args.run_id or datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+     raw = ROOT/'results/mpi/raw'/stamp
+@@ -148,11 +149,12 @@
+                                ROOT/'benchmarks/run_mpi_benchmark.py']}
+     jobs = cases()
+     if args.experiment:
+-        jobs = [job for job in jobs if job['experiment'] == args.experiment]
++        selected = args.experiment.split(',')
++        jobs = [job for job in jobs if job['experiment'] in selected]
+     random.Random(42).shuffle(jobs)
+     manifest = {'run_id': stamp, 'cpus': cpus, 'git_commit': git, 'source_sha256': source_hashes,
+                 'epfl_commit': subprocess.check_output(['git', '-C', 'benchmarks/epfl', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
+-                'warmup': args.warmup, 'repeat': args.repeat, 'jobs': jobs,
++                'warmup': args.warmup, 'repeat': args.repeat, 'default_tile_words': args.tile_words, 'jobs': jobs,
+                 'resource_definition': '8 logical CPUs selected one per WSL-exposed virtual core; not a claim about physical P/E cores',
+                 'memory_note': 'OS process lifetime peak includes oracle, calibration and warmup; sum of peaks is not simultaneous job peak',
+                 'completed': []}
+@@ -172,7 +174,7 @@
+         if job['kind'] == 'mpi':
+             cmd += ['mpirun', '--bind-to', 'none', '--nooversubscribe', '-np', str(job['ranks'])]
+         cmd += [str(binary)]
+-        defaults = {'simd': 'avx2', 'groups': 4, 'tile_words': 64, 'mpi_schedule': 'static',
++        defaults = {'simd': 'avx2', 'groups': 4, 'tile_words': args.tile_words, 'mpi_schedule': 'static',
+                     'mpi_chunk': 4, 'thread_schedule': 'dynamic', 'thread_chunk': 1,
+                     'input_distribution': 'centralized', 'layout': 'rank-major',
+                     'communication': 'blocking', 'buffer_recycling': 1, 'metadata_reuse': 1}

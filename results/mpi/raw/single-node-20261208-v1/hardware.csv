@@ -1,0 +1,447 @@
+run_id,experiment,config_id,repeat_id,rank,hostname,cpu_model,cpus,job_id,partition,node_count_allocated
+single-node-20261208-v1_000,fixed_resources,000,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_001,two_level_chunks,001,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_001,two_level_chunks,001,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_001,two_level_chunks,001,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_001,two_level_chunks,001,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_002,communication,002,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_002,communication,002,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_002,communication,002,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_002,communication,002,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_003,hierarchical_scheduling,003,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_003,hierarchical_scheduling,003,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_003,hierarchical_scheduling,003,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_003,hierarchical_scheduling,003,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_004,pattern_crossover,004,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_005,fixed_resources,005,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_006,two_level_chunks,006,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_006,two_level_chunks,006,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_006,two_level_chunks,006,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_006,two_level_chunks,006,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_007,memory_tiling,007,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_007,memory_tiling,007,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_007,memory_tiling,007,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_007,memory_tiling,007,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_008,communication,008,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_008,communication,008,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_008,communication,008,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_008,communication,008,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_009,hierarchical_scheduling,009,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_009,hierarchical_scheduling,009,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_009,hierarchical_scheduling,009,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_009,hierarchical_scheduling,009,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_010,hierarchical_scheduling,010,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_010,hierarchical_scheduling,010,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_010,hierarchical_scheduling,010,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_010,hierarchical_scheduling,010,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_011,strong_scaling_single_node,011,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_012,weak_scaling_single_node,012,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_013,mpi_chunk,013,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_013,mpi_chunk,013,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_013,mpi_chunk,013,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_013,mpi_chunk,013,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_013,mpi_chunk,013,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_013,mpi_chunk,013,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_013,mpi_chunk,013,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_013,mpi_chunk,013,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
+single-node-20261208-v1_014,weak_scaling_single_node,014,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_014,weak_scaling_single_node,014,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_015,pattern_crossover,015,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_015,pattern_crossover,015,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_015,pattern_crossover,015,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_015,pattern_crossover,015,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_015,pattern_crossover,015,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_015,pattern_crossover,015,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_015,pattern_crossover,015,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_015,pattern_crossover,015,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
+single-node-20261208-v1_016,pattern_crossover,016,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6, 8, 10, 12, 14]",,,1
+single-node-20261208-v1_017,ablation,017,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_017,ablation,017,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_017,ablation,017,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_017,ablation,017,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_018,communication,018,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_018,communication,018,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_018,communication,018,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_018,communication,018,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_019,communication,019,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_019,communication,019,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_019,communication,019,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_019,communication,019,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_020,pattern_crossover,020,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6]",,,1
+single-node-20261208-v1_020,pattern_crossover,020,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10, 12, 14]",,,1
+single-node-20261208-v1_021,pattern_crossover,021,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6, 8, 10, 12, 14]",,,1
+single-node-20261208-v1_022,pattern_crossover,022,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_022,pattern_crossover,022,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_022,pattern_crossover,022,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_022,pattern_crossover,022,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_022,pattern_crossover,022,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_022,pattern_crossover,022,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_022,pattern_crossover,022,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_022,pattern_crossover,022,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
+single-node-20261208-v1_023,hierarchical_scheduling,023,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_023,hierarchical_scheduling,023,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_023,hierarchical_scheduling,023,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_023,hierarchical_scheduling,023,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_024,weak_scaling_single_node,024,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_024,weak_scaling_single_node,024,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_024,weak_scaling_single_node,024,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_024,weak_scaling_single_node,024,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_024,weak_scaling_single_node,024,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_024,weak_scaling_single_node,024,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_024,weak_scaling_single_node,024,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_024,weak_scaling_single_node,024,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
+single-node-20261208-v1_025,cpu_baselines,025,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_026,fixed_resources,026,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_027,fixed_resources,027,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6, 8, 10, 12, 14]",,,1
+single-node-20261208-v1_028,two_level_chunks,028,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_028,two_level_chunks,028,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_028,two_level_chunks,028,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_028,two_level_chunks,028,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_029,pattern_crossover,029,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6, 8, 10, 12, 14]",,,1
+single-node-20261208-v1_030,weak_scaling_single_node,030,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_030,weak_scaling_single_node,030,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_030,weak_scaling_single_node,030,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_030,weak_scaling_single_node,030,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_031,memory_tiling,031,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_031,memory_tiling,031,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_031,memory_tiling,031,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_031,memory_tiling,031,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_032,pattern_crossover,032,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_032,pattern_crossover,032,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_032,pattern_crossover,032,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_032,pattern_crossover,032,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_032,pattern_crossover,032,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_032,pattern_crossover,032,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_032,pattern_crossover,032,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_032,pattern_crossover,032,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
+single-node-20261208-v1_033,mpi_chunk,033,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_033,mpi_chunk,033,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_033,mpi_chunk,033,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_033,mpi_chunk,033,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_033,mpi_chunk,033,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_033,mpi_chunk,033,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_033,mpi_chunk,033,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_033,mpi_chunk,033,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
+single-node-20261208-v1_034,two_level_chunks,034,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_034,two_level_chunks,034,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_034,two_level_chunks,034,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_034,two_level_chunks,034,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_035,pattern_crossover,035,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_035,pattern_crossover,035,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_035,pattern_crossover,035,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_035,pattern_crossover,035,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_035,pattern_crossover,035,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_035,pattern_crossover,035,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_035,pattern_crossover,035,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_035,pattern_crossover,035,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
+single-node-20261208-v1_036,pattern_crossover,036,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_036,pattern_crossover,036,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_036,pattern_crossover,036,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_036,pattern_crossover,036,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_036,pattern_crossover,036,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_036,pattern_crossover,036,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_036,pattern_crossover,036,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_036,pattern_crossover,036,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
+single-node-20261208-v1_037,two_level_chunks,037,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_037,two_level_chunks,037,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_037,two_level_chunks,037,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_037,two_level_chunks,037,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_038,weak_scaling_single_node,038,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_038,weak_scaling_single_node,038,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_038,weak_scaling_single_node,038,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_038,weak_scaling_single_node,038,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_039,hierarchical_scheduling,039,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_039,hierarchical_scheduling,039,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_039,hierarchical_scheduling,039,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_039,hierarchical_scheduling,039,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_040,pattern_crossover,040,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6, 8, 10, 12, 14]",,,1
+single-node-20261208-v1_041,groups,041,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_041,groups,041,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_041,groups,041,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_041,groups,041,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_042,pattern_crossover,042,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_043,pattern_crossover,043,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6]",,,1
+single-node-20261208-v1_043,pattern_crossover,043,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10, 12, 14]",,,1
+single-node-20261208-v1_044,pattern_crossover,044,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_045,mpi_chunk,045,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_045,mpi_chunk,045,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_045,mpi_chunk,045,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_045,mpi_chunk,045,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_045,mpi_chunk,045,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_045,mpi_chunk,045,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_045,mpi_chunk,045,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_045,mpi_chunk,045,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
+single-node-20261208-v1_046,weak_scaling_single_node,046,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_047,pattern_crossover,047,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_047,pattern_crossover,047,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_047,pattern_crossover,047,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_047,pattern_crossover,047,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_047,pattern_crossover,047,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_047,pattern_crossover,047,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_047,pattern_crossover,047,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_047,pattern_crossover,047,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
+single-node-20261208-v1_048,pattern_crossover,048,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_048,pattern_crossover,048,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_048,pattern_crossover,048,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_048,pattern_crossover,048,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_048,pattern_crossover,048,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_048,pattern_crossover,048,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_048,pattern_crossover,048,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_048,pattern_crossover,048,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
+single-node-20261208-v1_049,strong_scaling_single_node,049,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_049,strong_scaling_single_node,049,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_050,pattern_crossover,050,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6]",,,1
+single-node-20261208-v1_050,pattern_crossover,050,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10, 12, 14]",,,1
+single-node-20261208-v1_051,reuse,051,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_051,reuse,051,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_051,reuse,051,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_051,reuse,051,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_052,ablation,052,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_052,ablation,052,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_052,ablation,052,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_052,ablation,052,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_053,reuse,053,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_053,reuse,053,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_053,reuse,053,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_053,reuse,053,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_054,fixed_resources,054,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_054,fixed_resources,054,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_054,fixed_resources,054,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_054,fixed_resources,054,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_054,fixed_resources,054,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_054,fixed_resources,054,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_054,fixed_resources,054,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_054,fixed_resources,054,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
+single-node-20261208-v1_055,pattern_crossover,055,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6]",,,1
+single-node-20261208-v1_055,pattern_crossover,055,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10, 12, 14]",,,1
+single-node-20261208-v1_056,mpi_chunk,056,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_056,mpi_chunk,056,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_056,mpi_chunk,056,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_056,mpi_chunk,056,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_056,mpi_chunk,056,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_056,mpi_chunk,056,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_056,mpi_chunk,056,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_056,mpi_chunk,056,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
+single-node-20261208-v1_057,hierarchical_scheduling,057,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_057,hierarchical_scheduling,057,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_057,hierarchical_scheduling,057,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_057,hierarchical_scheduling,057,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_058,fixed_resources,058,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6]",,,1
+single-node-20261208-v1_058,fixed_resources,058,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10, 12, 14]",,,1
+single-node-20261208-v1_059,pattern_crossover,059,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_060,cpu_baselines,060,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_061,pattern_crossover,061,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6, 8, 10, 12, 14]",,,1
+single-node-20261208-v1_062,fixed_resources,062,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_063,fixed_resources,063,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6, 8, 10, 12, 14]",,,1
+single-node-20261208-v1_064,weak_scaling_single_node,064,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_064,weak_scaling_single_node,064,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_065,pattern_crossover,065,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6, 8, 10, 12, 14]",,,1
+single-node-20261208-v1_066,pattern_crossover,066,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_067,fixed_resources,067,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6, 8, 10, 12, 14]",,,1
+single-node-20261208-v1_068,communication,068,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_068,communication,068,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_068,communication,068,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_068,communication,068,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_069,fixed_resources,069,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6, 8, 10, 12, 14]",,,1
+single-node-20261208-v1_070,pattern_crossover,070,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6]",,,1
+single-node-20261208-v1_070,pattern_crossover,070,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10, 12, 14]",,,1
+single-node-20261208-v1_071,pattern_crossover,071,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6, 8, 10, 12, 14]",,,1
+single-node-20261208-v1_072,fixed_resources,072,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_072,fixed_resources,072,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_072,fixed_resources,072,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_072,fixed_resources,072,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_073,strong_scaling_single_node,073,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_073,strong_scaling_single_node,073,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_073,strong_scaling_single_node,073,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_073,strong_scaling_single_node,073,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_074,pattern_crossover,074,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6]",,,1
+single-node-20261208-v1_074,pattern_crossover,074,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10, 12, 14]",,,1
+single-node-20261208-v1_075,pattern_crossover,075,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_076,fixed_resources,076,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_076,fixed_resources,076,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_076,fixed_resources,076,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_076,fixed_resources,076,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_077,pattern_crossover,077,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6]",,,1
+single-node-20261208-v1_077,pattern_crossover,077,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10, 12, 14]",,,1
+single-node-20261208-v1_078,reuse,078,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_078,reuse,078,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_078,reuse,078,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_078,reuse,078,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_079,ablation,079,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_079,ablation,079,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_079,ablation,079,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_079,ablation,079,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_080,mpi_chunk,080,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_080,mpi_chunk,080,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_080,mpi_chunk,080,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_080,mpi_chunk,080,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_080,mpi_chunk,080,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_080,mpi_chunk,080,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_080,mpi_chunk,080,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_080,mpi_chunk,080,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
+single-node-20261208-v1_081,reuse,081,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_081,reuse,081,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_081,reuse,081,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_081,reuse,081,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_082,fixed_resources,082,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_082,fixed_resources,082,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_082,fixed_resources,082,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_082,fixed_resources,082,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_083,two_level_chunks,083,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_083,two_level_chunks,083,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_083,two_level_chunks,083,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_083,two_level_chunks,083,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_084,pattern_crossover,084,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_084,pattern_crossover,084,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_084,pattern_crossover,084,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_084,pattern_crossover,084,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_084,pattern_crossover,084,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_084,pattern_crossover,084,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_084,pattern_crossover,084,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_084,pattern_crossover,084,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
+single-node-20261208-v1_085,groups,085,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_085,groups,085,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_085,groups,085,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_085,groups,085,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_086,fixed_resources,086,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_086,fixed_resources,086,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_086,fixed_resources,086,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_086,fixed_resources,086,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_086,fixed_resources,086,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_086,fixed_resources,086,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_086,fixed_resources,086,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_086,fixed_resources,086,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
+single-node-20261208-v1_087,fixed_resources,087,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_088,ablation,088,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_088,ablation,088,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_088,ablation,088,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_088,ablation,088,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_089,groups,089,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_089,groups,089,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_089,groups,089,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_089,groups,089,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_090,pattern_crossover,090,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_091,ablation,091,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_091,ablation,091,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_091,ablation,091,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_091,ablation,091,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_092,pattern_crossover,092,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_093,memory_tiling,093,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_093,memory_tiling,093,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_093,memory_tiling,093,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_093,memory_tiling,093,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_094,two_level_chunks,094,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_094,two_level_chunks,094,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_094,two_level_chunks,094,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_094,two_level_chunks,094,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_095,mpi_chunk,095,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_095,mpi_chunk,095,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_095,mpi_chunk,095,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_095,mpi_chunk,095,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_095,mpi_chunk,095,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_095,mpi_chunk,095,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_095,mpi_chunk,095,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_095,mpi_chunk,095,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
+single-node-20261208-v1_096,two_level_chunks,096,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_096,two_level_chunks,096,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_096,two_level_chunks,096,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_096,two_level_chunks,096,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_097,strong_scaling_single_node,097,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_097,strong_scaling_single_node,097,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_097,strong_scaling_single_node,097,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_097,strong_scaling_single_node,097,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_098,hierarchical_scheduling,098,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_098,hierarchical_scheduling,098,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_098,hierarchical_scheduling,098,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_098,hierarchical_scheduling,098,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_099,groups,099,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_099,groups,099,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_099,groups,099,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_099,groups,099,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_100,hierarchical_scheduling,100,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_100,hierarchical_scheduling,100,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_100,hierarchical_scheduling,100,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_100,hierarchical_scheduling,100,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_101,pattern_crossover,101,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6]",,,1
+single-node-20261208-v1_101,pattern_crossover,101,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10, 12, 14]",,,1
+single-node-20261208-v1_102,strong_scaling_single_node,102,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_103,strong_scaling_single_node,103,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_103,strong_scaling_single_node,103,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_103,strong_scaling_single_node,103,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_103,strong_scaling_single_node,103,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_103,strong_scaling_single_node,103,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_103,strong_scaling_single_node,103,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_103,strong_scaling_single_node,103,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_103,strong_scaling_single_node,103,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
+single-node-20261208-v1_104,memory_tiling,104,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_104,memory_tiling,104,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_104,memory_tiling,104,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_104,memory_tiling,104,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_105,cpu_baselines,105,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_106,fixed_resources,106,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6]",,,1
+single-node-20261208-v1_106,fixed_resources,106,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10, 12, 14]",,,1
+single-node-20261208-v1_107,pattern_crossover,107,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6, 8, 10, 12, 14]",,,1
+single-node-20261208-v1_108,hierarchical_scheduling,108,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_108,hierarchical_scheduling,108,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_108,hierarchical_scheduling,108,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_108,hierarchical_scheduling,108,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_109,fixed_resources,109,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6]",,,1
+single-node-20261208-v1_109,fixed_resources,109,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10, 12, 14]",,,1
+single-node-20261208-v1_110,hierarchical_scheduling,110,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_110,hierarchical_scheduling,110,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_110,hierarchical_scheduling,110,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_110,hierarchical_scheduling,110,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_111,ablation,111,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_111,ablation,111,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_111,ablation,111,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_111,ablation,111,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_112,mpi_chunk,112,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_112,mpi_chunk,112,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_112,mpi_chunk,112,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_112,mpi_chunk,112,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_112,mpi_chunk,112,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_112,mpi_chunk,112,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_112,mpi_chunk,112,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_112,mpi_chunk,112,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
+single-node-20261208-v1_113,fixed_resources,113,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_113,fixed_resources,113,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_113,fixed_resources,113,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_113,fixed_resources,113,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_113,fixed_resources,113,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_113,fixed_resources,113,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_113,fixed_resources,113,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_113,fixed_resources,113,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
+single-node-20261208-v1_114,ablation,114,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6, 8, 10, 12, 14]",,,1
+single-node-20261208-v1_115,fixed_resources,115,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6, 8, 10, 12, 14]",,,1
+single-node-20261208-v1_116,weak_scaling_single_node,116,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_116,weak_scaling_single_node,116,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_116,weak_scaling_single_node,116,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_116,weak_scaling_single_node,116,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_116,weak_scaling_single_node,116,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_116,weak_scaling_single_node,116,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_116,weak_scaling_single_node,116,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_116,weak_scaling_single_node,116,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
+single-node-20261208-v1_117,strong_scaling_single_node,117,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_117,strong_scaling_single_node,117,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_118,strong_scaling_single_node,118,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_118,strong_scaling_single_node,118,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_118,strong_scaling_single_node,118,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_118,strong_scaling_single_node,118,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_118,strong_scaling_single_node,118,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_118,strong_scaling_single_node,118,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_118,strong_scaling_single_node,118,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_118,strong_scaling_single_node,118,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
+single-node-20261208-v1_119,two_level_chunks,119,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2]",,,1
+single-node-20261208-v1_119,two_level_chunks,119,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[4, 6]",,,1
+single-node-20261208-v1_119,two_level_chunks,119,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[8, 10]",,,1
+single-node-20261208-v1_119,two_level_chunks,119,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[12, 14]",,,1
+single-node-20261208-v1_120,fixed_resources,120,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,"[0, 2, 4, 6, 8, 10, 12, 14]",,,1
+single-node-20261208-v1_121,fixed_resources,121,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_122,mpi_chunk,122,0,0,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[0],,,1
+single-node-20261208-v1_122,mpi_chunk,122,0,1,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[2],,,1
+single-node-20261208-v1_122,mpi_chunk,122,0,2,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[4],,,1
+single-node-20261208-v1_122,mpi_chunk,122,0,3,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[6],,,1
+single-node-20261208-v1_122,mpi_chunk,122,0,4,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[8],,,1
+single-node-20261208-v1_122,mpi_chunk,122,0,5,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[10],,,1
+single-node-20261208-v1_122,mpi_chunk,122,0,6,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[12],,,1
+single-node-20261208-v1_122,mpi_chunk,122,0,7,VICTUS,13th Gen Intel(R) Core(TM) i5-13500H,[14],,,1
