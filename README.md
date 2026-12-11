@@ -4,7 +4,35 @@
 
 # ABC: System for Sequential Logic Synthesis and Formal Verification
 
+> 清理註記（2026-12-11）：歷史 `results/` 實驗資料、build logs與編譯產物已清除，這些輸出已加入gitignore。下方指向舊 `results/` 的報告／圖表／CSV／snapshot連結是歷史路徑，目前不可用。[CPU實際修改diff](docs/MPI_CPU_OPTIMIZATION_DIFF.md)已另存為文件。重跑須重建程式，使用frozen-before的對照腳本也須重新準備對應舊版本。
+
 ABC is always changing but the current snapshot is believed to be stable.
+
+## ABC 原版與目前 backend 的可選電路比較
+
+新增比較工具直接呼叫 ABC 原版 `Gia_ManSimPatSimOut()`，與目前 packed／SIMD／pthread／MPI backend 使用同一電路與同一份 input matrix，逐 word 比對輸出，記錄時間、RSS／PSS、throughput、speedup 與資源配置。支援 OpenABC／EPFL 名稱、自訂 `.bench`／`.aig` 路徑與 CSV manifest。
+
+PowerShell 範例：
+
+```powershell
+.\scripts\compare_abc.ps1 -ListCircuits -Dataset openabc
+.\scripts\compare_abc.ps1 -Circuit openabc:i10,openabc:i2c -Patterns 4096,65536 -Threads 8 -TileWords 8 -MpiConfig 2x4 -RunId compare-selected-001
+```
+
+WSL／Linux 範例：
+
+```bash
+bash scripts/build_compare.sh --with-mpi
+python3 benchmarks/compare_with_abc.py --no-build \
+  --circuit openabc:i10 epfl:multiplier --patterns 4096 65536 \
+  --threads 8 --tile-words 8 --mpi-config 2x4 --run-id compare-selected-002
+```
+
+每次使用新的 run ID，結果存於 `results/compare/<run-id>/`，包含 raw CSV、summary、原版 reference provenance、報告與 PNG／SVG 圖。完整方法、原版 API 定義與測量界線見 [比較指南](docs/MPI_ABC_COMPARISON.md)。舊 `results/mpi/` 的兩批 2,050 次量測沒有被重跑或回填成原版驗證結果；下方 2026-12-08 交接中的待驗證狀態是當時紀錄，新的差異驗證以本工具實際執行範圍為準。
+
+2026-12-11 新增 [多電路瓶頸實驗](docs/MPI_BOTTLENECK_STUDY.md)：10個新電路篩選，再以3個seeds追測log2的tile／thread擴展性與router的平行化／MPI成本，共448組設定、5,620次量測皆與原版一致。[跨批數據與圖表](results/compare/bottleneck-20261211-analysis/MEASURED.md)；重現命令：`bash scripts/run_bottleneck_study.sh <新的prefix>`。WSL硬體cache counters不可用，因此報告區分直接量測與記憶體階層原因的推論。
+
+後續新增 [CPU adaptive 優化與前後實驗](docs/MPI_CPU_OPTIMIZATION.md)：以明確啟用的 `--cpu-policy adaptive`／PowerShell `-CpuPolicy adaptive`，按工作量與working-set目標選擇tile／workers，小工作量直接由呼叫端處理，並在adaptive中啟用caller participation及AVX外層dispatch。預設fixed維持原有執行路徑。[正式前後比較報告](results/optimization/cpu-opt-v2-20261211-analysis/REPORT.md)包含變快、變慢及相對修改前人工調參最佳值的比較；[實際核心diff](results/optimization/cpu-opt-v2-20261211-analysis/core_changes.patch)。v1中斷批次另有明確註記，沒有當成完整通過。
 
 <!-- BEGIN CPU MPI HANDOFF -->
 ## CPU MPI 模擬器開發與實驗交接

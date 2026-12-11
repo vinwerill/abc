@@ -119,6 +119,8 @@ struct Config {
     std::string circuit="i10.aig",simd="avx2",mpi_schedule="static",thread_schedule="dynamic";
     std::string input_distribution="centralized",layout="rank-major",communication="blocking";
     std::string csv,json,weights;
+    std::string input_file,reference_file,output_file,metadata_file;
+    std::string cpu_policy="fixed";
     uint64_t patterns=65536,seed=42;
     size_t tile=64,mpi_chunk=4,thread_chunk=1;
     int threads=1,groups=4,warmup=3,repeat=10;
@@ -152,17 +154,26 @@ inline Config options(int argc,char** argv) {
         else if(k=="--weights") c.weights=v;
         else if(k=="--csv") c.csv=v;
         else if(k=="--json") c.json=v;
+        else if(k=="--input-file") c.input_file=v;
+        else if(k=="--reference-file") c.reference_file=v;
+        else if(k=="--output-file") c.output_file=v;
+        else if(k=="--metadata-file") c.metadata_file=v;
+        else if(k=="--cpu-policy") c.cpu_policy=v;
         else throw std::runtime_error("Unknown option: "+k);
     }
     if(!c.patterns || c.patterns>(UINT64_C(1)<<34) || c.threads<1 || c.threads>1024 || !c.tile || c.tile>(1U<<20) || !c.thread_chunk || c.thread_chunk>(1U<<20) || !c.mpi_chunk || c.mpi_chunk>(1U<<20) || c.repeat<1 || c.warmup<0)
         throw std::runtime_error("Invalid sizes");
     if(c.thread_schedule!="static" && c.thread_schedule!="dynamic") throw std::runtime_error("Bad thread schedule");
+    if(c.cpu_policy!="fixed" && c.cpu_policy!="adaptive") throw std::runtime_error("Bad CPU policy: fixed or adaptive");
     if(c.input_distribution!="centralized" && c.input_distribution!="distributed") throw std::runtime_error("Bad input distribution");
     if(c.layout!="rank-major" && c.layout!="per-pi") throw std::runtime_error("Supported layouts: rank-major, per-pi");
     if(c.communication!="blocking" && c.communication!="nonblocking") throw std::runtime_error("Supported communication: blocking, nonblocking (wait immediately; no overlap claim)");
     if(c.mpi_schedule!="static" && c.mpi_schedule!="weighted" && c.mpi_schedule!="hardware" && c.mpi_schedule!="dynamic" && c.mpi_schedule!="guided") throw std::runtime_error("Bad MPI schedule");
     if((c.mpi_schedule=="dynamic" || c.mpi_schedule=="guided") && (c.communication!="blocking" || c.layout!="rank-major"))
         throw std::runtime_error("Dynamic scheduling currently supports blocking rank-major task payloads only");
+    if(!c.input_file.empty() && c.input_distribution!="centralized")
+        throw std::runtime_error("External input file requires centralized distribution");
+    if(!c.reference_file.empty())c.verify=true;
     select_kernel(c.simd,c.groups);
     return c;
 }
@@ -184,6 +195,7 @@ struct Worker {
 };
 class Pool {
     const Circuit& circuit; Config config; Kernel kernel;
+    bool optimized;
     pthread_mutex_t mutex=PTHREAD_MUTEX_INITIALIZER;
     pthread_cond_t ready=PTHREAD_COND_INITIALIZER,done=PTHREAD_COND_INITIALIZER;
     std::vector<Worker> workers;
@@ -191,9 +203,14 @@ class Pool {
     std::atomic<size_t> next{0};
     const std::vector<uint64_t>* input=nullptr;
     std::vector<uint64_t>* output=nullptr;
-    size_t words=0,tiles=0;
+    size_t words=0,tiles=0,run_tile=0,active_workers=0;
+    template<int G> __attribute__((target("avx2"))) void evaluate_avx(uint64_t* values,size_t n) {
+        // Dispatch once per tile, allowing the per-gate AVX kernel to inline.
+        for(const auto& g:circuit.gates) avx<G>(values+size_t(g.id)*n,values+size_t(g.a>>1)*n,
+            values+size_t(g.b>>1)*n,n,uint64_t(0)-uint64_t(g.a&1),uint64_t(0)-uint64_t(g.b&1));
+    }
     void tile(Worker& w,size_t index) {
-        size_t start=index*config.tile,n=std::min(config.tile,words-start);
+        size_t start=index*run_tile,n=std::min(run_tile,words-start);
         w.buffer.resize(size_t(circuit.nodes)*n);
         uint64_t* values=w.buffer.data();
         std::fill(values,values+n,0);
@@ -205,7 +222,14 @@ class Pool {
             auto result=scalar(circuit,local,n);
             for(size_t p=0;p<circuit.po.size();++p) std::copy_n(result.data()+p*n,n,output->data()+p*words+start);
         } else {
-            for(const auto& g:circuit.gates) kernel(values+size_t(g.id)*n,values+size_t(g.a>>1)*n,values+size_t(g.b>>1)*n,n,
+            if(optimized && config.simd=="avx2") {
+                switch(config.groups) {
+                    case 1:evaluate_avx<1>(values,n);break;
+                    case 2:evaluate_avx<2>(values,n);break;
+                    case 4:evaluate_avx<4>(values,n);break;
+                    case 8:evaluate_avx<8>(values,n);break;
+                }
+            } else for(const auto& g:circuit.gates) kernel(values+size_t(g.id)*n,values+size_t(g.a>>1)*n,values+size_t(g.b>>1)*n,n,
                 uint64_t(0)-uint64_t(g.a&1),uint64_t(0)-uint64_t(g.b&1));
             for(size_t p=0;p<circuit.po.size();++p) {
                 uint32_t lit=circuit.po[p]; uint64_t mask=uint64_t(0)-uint64_t(lit&1);
@@ -218,7 +242,7 @@ class Pool {
     void execute(Worker& w) {
         double start=now();
         if(config.thread_schedule=="static") {
-            size_t n=tiles/workers.size(),rem=tiles%workers.size();
+            size_t n=tiles/active_workers,rem=tiles%active_workers;
             size_t first=n*w.id+std::min<size_t>(w.id,rem),last=first+n+(size_t(w.id)<rem);
             for(size_t t=first;t<last;++t) tile(w,t);
         } else for(;;) {
@@ -236,26 +260,28 @@ class Pool {
         for(;;) {
             while(!p.stop && seen==p.generation) pthread_cond_wait(&p.ready,&p.mutex);
             if(p.stop) break;
-            seen=p.generation; pthread_mutex_unlock(&p.mutex);
-            p.execute(w);
+            seen=p.generation;
+            bool assigned=size_t(w.id)<p.active_workers;
+            pthread_mutex_unlock(&p.mutex);
+            if(assigned)p.execute(w);
             pthread_mutex_lock(&p.mutex);
-            if(++p.finished==p.workers.size()) pthread_cond_signal(&p.done);
+            if(++p.finished==p.workers.size()-size_t(p.optimized)) pthread_cond_signal(&p.done);
         }
         pthread_mutex_unlock(&p.mutex); return nullptr;
     }
 public:
-    Pool(const Circuit& c,const Config& cfg,const std::vector<int>& cpus):circuit(c),config(cfg),kernel(select_kernel(cfg.simd,cfg.groups)),workers(cfg.threads) {
+    Pool(const Circuit& c,const Config& cfg,const std::vector<int>& cpus):circuit(c),config(cfg),kernel(select_kernel(cfg.simd,cfg.groups)),optimized(cfg.cpu_policy=="adaptive"),workers(cfg.threads) {
         if(cpus.size()<workers.size()) throw std::runtime_error("Insufficient allowed CPUs");
         for(size_t t=0;t<workers.size();++t) {
             auto& w=workers[t];w.id=t;w.cpu=cpus[t];w.pool=this;
-            if(workers.size()>1 && pthread_create(&w.handle,nullptr,entry,&w)) throw std::runtime_error("pthread_create failed");
+            if((t || (!optimized && workers.size()>1)) && pthread_create(&w.handle,nullptr,entry,&w)) throw std::runtime_error("pthread_create failed");
         }
-        if(workers.size()==1) bind_cpu(workers[0].cpu);
+        if(optimized || workers.size()==1)bind_cpu(workers[0].cpu);
     }
     ~Pool() {
         if(workers.size()>1) {
             pthread_mutex_lock(&mutex);stop=true;pthread_cond_broadcast(&ready);pthread_mutex_unlock(&mutex);
-            for(auto& w:workers) pthread_join(w.handle,nullptr);
+            for(size_t t=optimized?1:0;t<workers.size();++t) pthread_join(workers[t].handle,nullptr);
         }
         pthread_cond_destroy(&ready);pthread_cond_destroy(&done);pthread_mutex_destroy(&mutex);
     }
@@ -263,13 +289,35 @@ public:
     void run(const std::vector<uint64_t>& in,std::vector<uint64_t>& out,size_t nw) {
         out.resize(circuit.po.size()*nw);
         if(!nw) return;
-        input=&in;output=&out;words=nw;tiles=(nw+config.tile-1)/config.tile;
+        input=&in;output=&out;words=nw;run_tile=config.tile;active_workers=workers.size();
+        if(optimized) {
+            // Conservative working-set budgets, not claims about physical caches.
+            // User tile/threads remain upper bounds; policy is explicit/opt-in.
+            constexpr size_t worker_budget=2U<<20,total_budget=8U<<20;
+            size_t cap=std::max<size_t>(4,worker_budget/(size_t(circuit.nodes)*8));
+            size_t power=4;while(power<=cap/2)power*=2;
+            run_tile=std::min(run_tile,power);
+            size_t per_worker=size_t(circuit.nodes)*std::min(run_tile,words)*8;
+            size_t enough_work=std::max<size_t>(1,size_t(circuit.gates.size())*words/(128U<<10));
+            active_workers=std::max<size_t>(1,std::min({active_workers,enough_work,
+                std::max<size_t>(1,total_budget/std::max<size_t>(1,per_worker))}));
+        }
+        tiles=(nw+run_tile-1)/run_tile;
+        if(optimized)active_workers=std::min(active_workers,tiles);
         next=0;
-        if(workers.size()==1) {execute(workers[0]);return;}
+        if(active_workers==1) {execute(workers[0]);return;}
         pthread_mutex_lock(&mutex);finished=0;++generation;pthread_cond_broadcast(&ready);
-        while(finished<workers.size()) pthread_cond_wait(&done,&mutex);
+        if(optimized) {
+            pthread_mutex_unlock(&mutex);
+            execute(workers[0]);
+            pthread_mutex_lock(&mutex);
+        }
+        // Include inactive-thread acknowledgements before reusing run state.
+        while(finished<workers.size()-size_t(optimized)) pthread_cond_wait(&done,&mutex);
         pthread_mutex_unlock(&mutex);
     }
+    size_t effective_tile() const {return run_tile;}
+    size_t effective_workers() const {return active_workers;}
     size_t bytes() const {size_t n=0;for(auto& w:workers)n+=w.buffer.capacity()*8;return n;}
     const std::vector<Worker>& stats() const {return workers;}
 };

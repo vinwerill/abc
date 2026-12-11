@@ -2,6 +2,8 @@
 
 交接日期：2026-12-08。適用對象為接手 CPU optimization、MPI experiments、GPU integration 或實驗報告的開發者。
 
+2026-12-11 更新：已新增 [ABC 原版比較工具](MPI_ABC_COMPARISON.md)，可選電路、共用實際 inputs，直接與原版 simulator API 全量比對。下文保留 12-08 交接狀態；原版驗證的新範圍以 `results/compare/` 實際執行紀錄為準，舊 2,050 次 measurements 沒有回填成已完成此驗證。
+
 ## 接手時先確認的狀態
 
 目前已新增獨立的 AIG CPU／MPI benchmark backend，完成單節點兩批共 205 組設定、2,050 次 measured repeats。平行版本全部通過與自訂 scalar 的完整輸出比對；小型電路另通過獨立 Python 公式驗證。

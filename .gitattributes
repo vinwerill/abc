@@ -6,7 +6,8 @@
 *.h text
 
 *.py text
-*.sh text
+*.sh text eol=lf
+*.sbatch text eol=lf
 
 *.make text
 Makefile text

@@ -85,3 +85,20 @@ abc.history
 # External benchmark checkout and compiled environment probes are reproducible.
 /benchmarks/epfl/
 /results/mpi/preflight/*/mpi_environment_probe
+
+# Reconstructable comparison matrices and staged dataset copies, not source code.
+/results/compare/**/*.bin
+/results/compare/**/*.meta
+/results/compare/**/original.bench
+/results/compare/**/normalized.aig
+
+# CPU optimization A/B binaries and reconstructable matrices.
+/results/optimization/**/binaries/
+/results/optimization/**/*.bin
+/results/optimization/**/*.meta
+/results/optimization/**/normalized.aig
+
+# Experiment output and local build logs are regenerated, not published.
+/results/
+/build-logs/
+/result.blif

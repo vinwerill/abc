@@ -22,7 +22,7 @@ for i,(schedule,patterns,distribution,layout,communication) in enumerate(cases):
     (out/f'{i}.log').write_text(result.stdout+result.stderr)
     assert result.returncode==0,result.stderr
     row=json.loads(result.stdout)
-    assert row['telemetry_schema']==2 and row['output_hash']==expected(patterns)
+    assert row['telemetry_schema']>=2 and row['output_hash']==expected(patterns)
     actual=sum(t['tiles']>0 for r in row['rank_stats'] for t in r['thread_stats'])
     assert row['active_compute_workers']==actual
     assert sum(r['assigned_patterns'] for r in row['rank_stats'])==patterns

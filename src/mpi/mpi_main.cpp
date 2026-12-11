@@ -1,4 +1,5 @@
 #include "mpi/cpu_backend.hpp"
+#include "mpi/benchmark_io.hpp"
 #include <nlohmann/json.hpp>
 #include <filesystem>
 #include <iomanip>
@@ -40,9 +41,12 @@ std::string cpu_model() {
 }
 Json memory() {
     struct rusage ru{};getrusage(RUSAGE_SELF,&ru);
-    Json j={{"peak_rss_mib",ru.ru_maxrss/1024.0},{"current_rss_mib",0.0},{"pss_mib",nullptr}};
+    Json j={{"peak_rss_mib",ru.ru_maxrss/1024.0},{"rusage_peak_rss_mib",ru.ru_maxrss/1024.0},{"rss_peak_source","getrusage"},{"current_rss_mib",0.0},{"pss_mib",nullptr}};
     std::ifstream status("/proc/self/status");std::string line;
-    while(std::getline(status,line)) if(line.rfind("VmRSS:",0)==0) j["current_rss_mib"]=std::stod(line.substr(6))/1024;
+    while(std::getline(status,line)) {
+        if(line.rfind("VmRSS:",0)==0)j["current_rss_mib"]=std::stod(line.substr(6))/1024;
+        if(line.rfind("VmHWM:",0)==0){j["peak_rss_mib"]=std::stod(line.substr(6))/1024;j["rss_peak_source"]="proc-status-VmHWM";}
+    }
     std::ifstream rollup("/proc/self/smaps_rollup");
     while(std::getline(rollup,line)) if(line.rfind("Pss:",0)==0) j["pss_mib"]=std::stod(line.substr(4))/1024;
     return j;
@@ -284,6 +288,7 @@ int main(int argc,char** argv) {
         auto cpus=rank_cpus(cfg.threads);
         double parse_start=wall();Circuit circuit;
         if(!rank_id)circuit=read_circuit(cfg.circuit);
+        if(!rank_id)write_graph_metadata(cfg.metadata_file,circuit.nodes,circuit.pi,circuit.po,circuit.gates);
         double parse_ms=(wall()-parse_start)*1000;
         double bt=wall();broadcast_circuit(circuit);double initial_broadcast=max_time(wall()-bt)*1000;
         size_t words=cfg.patterns/64+(cfg.patterns%64!=0);
@@ -318,9 +323,15 @@ int main(int argc,char** argv) {
         }
         auto edges=(cfg.mpi_schedule=="weighted"||cfg.mpi_schedule=="hardware")?weighted_partition(words,cfg.tile,weights):equal_partition(words,world);
         std::vector<uint64_t> global_input,output,reference;
-        double oracle_ms=0;
+        double oracle_ms=0,input_load_ms=0,reference_load_ms=0;
+        if(!rank_id && !cfg.input_file.empty()){double s=wall();global_input=read_word_file(cfg.input_file,circuit.pi.size(),cfg.patterns);input_load_ms=(wall()-s)*1000;}
         // Independent scalar oracle is outside every timed application sample.
-        if(!rank_id && cfg.verify){double s=wall();generate(global_input,circuit.pi.size(),words,0,cfg.seed);reference=scalar(circuit,global_input,words);mask_tail(reference,circuit.po.size(),words,cfg.patterns);oracle_ms=(wall()-s)*1000;if(cfg.input_distribution=="distributed")std::vector<uint64_t>().swap(global_input);}
+        if(!rank_id && cfg.verify){
+            double s=wall();
+            if(!cfg.reference_file.empty()){reference=read_word_file(cfg.reference_file,circuit.po.size(),cfg.patterns,true);reference_load_ms=(wall()-s)*1000;}
+            else {if(cfg.input_file.empty())generate(global_input,circuit.pi.size(),words,0,cfg.seed);reference=scalar(circuit,global_input,words);mask_tail(reference,circuit.po.size(),words,cfg.patterns);oracle_ms=(wall()-s)*1000;}
+            if(cfg.input_distribution=="distributed")std::vector<uint64_t>().swap(global_input);
+        }
         barrier();
         char hostname[256]={};gethostname(hostname,sizeof(hostname)-1);
         std::string run_id=env("AIG_RUN_ID");if(run_id.empty())run_id=std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
@@ -328,26 +339,31 @@ int main(int argc,char** argv) {
         int rid_size=rank_id?0:run_id.size();MPI_Bcast(&rid_size,1,MPI_INT,0,MPI_COMM_WORLD);run_id.resize(rid_size);MPI_Bcast(run_id.data(),rid_size,MPI_CHAR,0,MPI_COMM_WORLD);
 #endif
         for(int repeat=-cfg.warmup;repeat<cfg.repeat;++repeat) {
-            if(!cfg.recycle){buf=Buffers{};if(!rank_id){std::vector<uint64_t>().swap(global_input);std::vector<uint64_t>().swap(output);}}
+            if(!cfg.recycle){buf=Buffers{};if(!rank_id){if(cfg.input_file.empty())std::vector<uint64_t>().swap(global_input);std::vector<uint64_t>().swap(output);}}
             pool.reset_stats();Phase t;barrier();double start=wall();
             if(!cfg.metadata_reuse){double s=wall();broadcast_circuit(circuit);t.broadcast=wall()-s;}
-            if(!rank_id && cfg.input_distribution=="centralized"){double s=wall();generate(global_input,circuit.pi.size(),words,0,cfg.seed);t.input+=wall()-s;}
+            if(!rank_id && cfg.input_distribution=="centralized" && cfg.input_file.empty()){double s=wall();generate(global_input,circuit.pi.size(),words,0,cfg.seed);t.input+=wall()-s;}
             if(dynamic)dynamic_round(circuit,cfg,pool,words,global_input,output,buf,t);
             else static_round(circuit,cfg,pool,edges,global_input,output,buf,t);
             if(!rank_id)mask_tail(output,circuit.po.size(),words,cfg.patterns);
             double elapsed=wall()-start,total=max_time(elapsed)*1000;
+            if(!rank_id && cfg.verify)verify_output_words(output.data(),output.size(),reference,words);
             bool correct=!cfg.verify || rank_id || output==reference;
             int ok=correct?1:0;
 #ifndef CPU_ONLY
             MPI_Bcast(&ok,1,MPI_INT,0,MPI_COMM_WORLD);
 #endif
             if(!ok)throw std::runtime_error("Scalar output mismatch");
+            if(!rank_id && repeat==cfg.repeat-1)write_word_file_raw(cfg.output_file,circuit.po.size(),cfg.patterns,output.data());
             if(repeat<0)continue;
             barrier();Json local=memory();
             size_t actual_patterns=t.words*64-t.tail_padding;
             if(!dynamic && words && edges[rank_id+1]==words && t.words && cfg.patterns%64)actual_patterns-=64-cfg.patterns%64;
             Json threads=Json::array();for(auto& w:pool.stats())threads.push_back({{"thread",w.id},{"cpu",w.cpu},{"tiles",w.tiles},{"elapsed_ms",w.elapsed*1000},{"buffer_bytes",w.buffer.capacity()*8}});
             local.update({{"rank",rank_id},{"hostname",hostname},{"cpu_model",cpu_model()},{"cpus",cpus},{"assigned_words",t.words},{"assigned_patterns",actual_patterns},{"assigned_tiles",t.tiles},{"completed_tasks",t.tasks},{"compute_ms",t.compute*1000},{"scatter_ms",t.scatter*1000},{"gather_ms",t.gather*1000},{"input_generation_ms",t.input*1000},{"packing_ms",t.packing*1000},{"reorder_ms",t.reorder*1000},{"broadcast_ms",t.broadcast*1000},{"wait_ms",t.wait*1000},{"scheduling_ms",t.scheduling*1000},{"elapsed_ms",elapsed*1000},{"thread_stats",threads},{"circuit_bytes",circuit.bytes()},{"local_input_bytes",buf.input.capacity()*8},{"local_output_bytes",buf.output.capacity()*8},{"thread_buffer_bytes",pool.bytes()},{"send_buffer_bytes",buf.send.capacity()*8},{"receive_buffer_bytes",buf.receive.capacity()*8},{"explicit_allocated_bytes",buf.bytes()+pool.bytes()+circuit.bytes()+(global_input.capacity()+output.capacity()+reference.capacity())*8},{"calibrated_throughput",rates[rank_id]},{"partition_weight",weights[rank_id]}});
+            local["cpu_policy"]=cfg.cpu_policy;
+            local["effective_tile_words"]=pool.effective_tile();
+            local["effective_workers"]=pool.effective_workers();
             local["assigned_words_start"]=dynamic?Json(nullptr):Json(edges[rank_id]);
             auto all=gather_json(local);
             if(!rank_id) {
@@ -365,7 +381,12 @@ int main(int argc,char** argv) {
                 Json row={{"run_id",run_id},{"timestamp",std::chrono::system_clock::to_time_t(std::chrono::system_clock::now())},{"git_commit",env("AIG_GIT_COMMIT")},{"job_id",env("SLURM_JOB_ID")},{"partition",env("SLURM_JOB_PARTITION")},{"slurm_nodelist",env("SLURM_NODELIST")},{"hostname",hostname},{"cpu_model",cpu_model()},{"circuit",cfg.circuit},{"implementation",implementation},{"node_count",circuit.nodes},{"gate_count",circuit.gates.size()},{"pi_count",circuit.pi.size()},{"po_count",circuit.po.size()},{"depth",circuit.depth},{"max_level_width",circuit.max_width},{"pattern_count",cfg.patterns},{"mpi_ranks",world},{"threads_per_rank",cfg.threads},{"total_workers",world*cfg.threads},{"active_compute_workers",(dynamic?world-1:world)*cfg.threads},{"master_reserved_cpus",dynamic?cfg.threads:0},{"simd",cfg.simd},{"groups",cfg.groups},{"tile_words",cfg.tile},{"mpi_schedule",cfg.mpi_schedule},{"mpi_chunk",cfg.mpi_chunk},{"thread_schedule",cfg.thread_schedule},{"thread_chunk",cfg.thread_chunk},{"communication_method",cfg.communication},{"input_distribution",cfg.input_distribution},{"layout",cfg.layout},{"buffer_recycling",cfg.recycle},{"metadata_reuse",cfg.metadata_reuse},{"warmup",cfg.warmup},{"repeats",cfg.repeat},{"repeat_id",repeat},{"seed",cfg.seed},{"mpi_initialization_ms",init_ms},{"parsing_ms",parse_ms},{"initial_broadcast_ms",initial_broadcast},{"calibration_ms",calibration},{"oracle_ms",oracle_ms},{"broadcast_ms",bc},{"input_generation_ms",maximum("input_generation_ms")},{"packing_ms",maximum("packing_ms")},{"scatter_ms",scatter},{"compute_ms",max_compute},{"gather_ms",gather},{"output_reordering_ms",maximum("reorder_ms")},{"wait_ms",maximum("wait_ms")},{"scheduling_ms",t.scheduling*1000},{"total_ms",total},{"throughput",cfg.patterns/(total/1000)},{"geps",double(circuit.gates.size())*cfg.patterns/(total/1000)},{"load_balance_efficiency",lbe},{"peak_rank_rss_mib",max_rss},{"sum_rank_peak_rss_mib",sum_rss},{"sampled_sum_current_rss_mib",sum_current},{"sampled_sum_pss_mib",sum_pss},{"explicit_allocated_bytes",bytes},{"logical_payload_bytes",t.logical_bytes},{"scheduler_payload_bytes",dynamic?(t.tasks*3+2*(world-1))*32:0},{"scheduler_send_calls",dynamic?t.messages:0},{"dispatch_count",dynamic?t.tasks:0},{"correctness",cfg.verify?"PASS":"NOT_CHECKED"},{"status","measured"},{"rank_stats",all}};
                 row["communication_ratio_note"]="Critical-rank MPI API time including wait/idle, not network transfer alone. Stage maxima cannot be summed for wall time; nonblocking waits immediately, no overlap claim.";
                 row["point_to_point_api_calls_rank0"]=dynamic?t.messages:0;
-                row["telemetry_schema"]=2;
+                row["telemetry_schema"]=3;
+                row["cpu_policy"]=cfg.cpu_policy;
+                row["input_source"]=cfg.input_file.empty()?"generated":"external-file";
+                row["verification_reference"]=cfg.reference_file.empty()?"custom-scalar":"ABC original packed output";
+                row["input_load_ms"]=input_load_ms;
+                row["reference_load_ms"]=reference_load_ms;
                 row["configured_compute_workers"]=row["active_compute_workers"];
                 size_t busy_threads=0;for(auto& r:all)for(auto& thread:r["thread_stats"])if(thread["tiles"].get<size_t>())++busy_threads;
                 row["active_compute_workers"]=busy_threads;

@@ -1,5 +1,11 @@
 # CPU／MPI 實際修改紀錄
 
+2026-12-11 清理後復原：先前PowerShell清理指令的`-LiteralPath`／`-Include`組合未正確限制副檔名，導致`src`原始碼誤刪。2,654個受版本控制檔案已由HEAD復原；尚未提交的`src/mpi/mpi_main.cpp`外部matrix I/O、ABC reference驗證、schema3 RSS與adaptive telemetry依保留的介面與修改紀錄補回。CPU／MPI已重新編譯，新增`benchmarks/test_mpi_file_io.py`以不同於CLI seed的實際inputs及獨立Python公式驗證48個MPI／Hybrid設定、96次repeats，涵蓋兩種policy、四種schedule、tail、zero work、recycling及完整metadata；破壞reference的失敗定位亦通過。歷史source snapshots已清除，不宣稱復原後MPI檔案與歷史量測版本逐byte一致。往後清理應先以`Where-Object`明確核對副檔名；不要依賴上述`-Include`組合。
+
+2026-12-11 後續新增 [CPU adaptive優化](MPI_CPU_OPTIMIZATION.md)：`Pool::run()`按工作量與working-set目標限制effective tile／workers；只有adaptive啟用caller participation與`evaluate_avx<G>()`外層dispatch，預設fixed保留舊路徑。比較工具與MPI增加policy／effective telemetry，新增before／fixed／adaptive對照、ASan／UBSan／TSan交替大小測試。完整[實際diff](../results/optimization/cpu-opt-v2-20261211-analysis/core_changes.patch)與來源快照以正式v2目錄為準；v1 Focus磁碟不足中斷，保留紀錄但不當成完整成功。
+
+2026-12-11 新增 [可選電路原版比較](MPI_ABC_COMPARISON.md)：`compare_worker.cpp` 呼叫原版 GIA simulator API，`compare_with_abc.py` 選電路與共用 binary inputs，`benchmark_io.hpp` 提供矩陣／metadata／mismatch 定位；既有 MPI main 增加 external input/reference/output 選項與 schema3 RSS 定義。原版 `giaSimBase.c`／`giaSim.c` 沒有修改。以下三階段與 diffs 保留 12-08 的實驗版本紀錄，不把新工具變更混成舊 measurements。
+
 ## 修改範圍與版本依據
 
 這次是在 ABC repository **新增獨立的 CPU／MPI benchmark backend**，不是直接改寫 ABC 原有模擬器。`src/aig/gia/giaSimBase.c`、`src/aig/gia/giaSim.c`、原本 ABC Makefile／CMakeLists.txt、`src/runabc.c` 均未因本次 MPI 實驗而修改。
