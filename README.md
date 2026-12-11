@@ -6,9 +6,18 @@
 
 > 清理註記（2026-12-11）：歷史 `results/` 實驗資料、build logs與編譯產物已清除，這些輸出已加入gitignore。下方指向舊 `results/` 的報告／圖表／CSV／snapshot連結是歷史路徑，目前不可用。[CPU實際修改diff](docs/MPI_CPU_OPTIMIZATION_DIFF.md)已另存為文件。重跑須重建程式，使用frozen-before的對照腳本也須重新準備對應舊版本。
 
+Router／log2校準與門檻實驗的輸出亦已清除；[文字結果與重現方式](docs/MPI_CPU_AUTOTUNE.md)、原始碼及實際diff仍保留。本次清理前後已核對2,716個原始碼／腳本／文件的SHA256一致。可重用的清理工具會拒絕追蹤中的檔案與連結，使用實際副檔名挑選`src`物件檔；檔案逐一移除，目錄只在空的時候移除：
+
+```powershell
+.\scripts\clean_generated.ps1          # 僅預覽數量與大小
+.\scripts\clean_generated.ps1 -Execute # 執行清理
+```
+
 ABC is always changing but the current snapshot is believed to be stable.
 
 ## ABC 原版與目前 backend 的可選電路比較
+
+Router／log2的後續實驗與新參數見 [自動校準、快取與門檻實驗](docs/MPI_CPU_AUTOTUNE.md)：新增明確啟用的`autotune`與可調`CpuMinGateWords`。Router中等工作量提高門檻至256K可省去校準；log2大輸入的校準成本在1000次內未攤平。完整數據包含首次request、穩態、實際連跑及變慢的case，不以穩態加速掩蓋啟動成本。
 
 新增比較工具直接呼叫 ABC 原版 `Gia_ManSimPatSimOut()`，與目前 packed／SIMD／pthread／MPI backend 使用同一電路與同一份 input matrix，逐 word 比對輸出，記錄時間、RSS／PSS、throughput、speedup 與資源配置。支援 OpenABC／EPFL 名稱、自訂 `.bench`／`.aig` 路徑與 CSV manifest。
 

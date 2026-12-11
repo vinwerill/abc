@@ -15,7 +15,7 @@ from test_mpi import fixture,expected
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument('--cpu-policy',choices=['fixed','adaptive'],default='fixed')
+    parser.add_argument('--cpu-policy',choices=['fixed','adaptive','autotune'],default='fixed')
     policy=parser.parse_args().cpu_policy
     stamp='test-abc-'+datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+str(os.getpid())
     inputs=ROOT/'build/compare/tests'/stamp;inputs.mkdir(parents=True)

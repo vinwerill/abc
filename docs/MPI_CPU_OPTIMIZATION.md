@@ -1,5 +1,7 @@
 # CPU 優化：最終v2與修改前後實驗
 
+後續已新增 [Router／log2自動校準與門檻控制實驗](MPI_CPU_AUTOTUNE.md)，包含同Pool快取、首次成本、實際1000次請求與門檻調整。以下保留原adaptive-v2版本紀錄，新功能與新數據以後續文件為準。
+
 > 清理註記：歷史實驗資料與編譯暫存已清除，舊`results/`連結已失效，以下數值保留為歷史文字結論。實際原始碼差異已另存於 [修改diff](MPI_CPU_OPTIMIZATION_DIFF.md)；重跑須建置程式並準備before版本。新產生的測試資料與編譯產物受gitignore排除，不會上傳。
 
 本次針對小工作量的thread成本，以及大tile造成的工作集／擴展性退化，新增明確啟用的`adaptive` CPU策略。預設`fixed`保留原有kernel呼叫、全部背景workers及呼叫端等待的執行路徑；沒有把不穩定的底層修改直接套用到所有設定。

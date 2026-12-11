@@ -170,7 +170,10 @@ def format_rows(records,info,patterns,seed,job,case_id,config_id,input_sha,launc
             actual_busy_threads=rec.get('active_compute_workers') if mpi else rec.get('actual_busy_threads'),
             simd=job['simd'],groups=job['groups'],tile_words=job['tile'],
             cpu_policy=rec.get('cpu_policy','fixed'),effective_tile_words=rec.get('effective_tile_words'),
+            cpu_min_gate_words=rec.get('cpu_min_gate_words',rec.get('rank_stats',[{}])[0].get('cpu_min_gate_words',131072)),
             effective_workers=rec.get('effective_workers'),
+            first_request_ms=rec.get('first_request_ms'),cpu_tuning_total_ms=rec.get('cpu_tuning_total_ms'),
+            cpu_tuning_calls=rec.get('cpu_tuning_calls'),cpu_tune_cache_hits=rec.get('cpu_tune_cache_hits'),
             requested_group_block_eligible=job['simd']=='avx2' and job['tile']>=4*job['groups'],
             group_block_eligible=None if mpi else job['simd']=='avx2' and rec.get('effective_tile_words',job['tile'])>=4*job['groups'],
             mpi_schedule=rec.get('mpi_schedule','none'),mpi_chunk=rec.get('mpi_chunk',0),
@@ -205,7 +208,8 @@ def produce_summary(out):
     metrics=['request_ms','compute_ms','throughput','geps','peak_rank_rss_mib','sum_rank_peak_rss_mib',
              'current_rss_sum_mib','pss_sum_mib','communication_ratio','verification_ms','setup_ms','calibration_ms',
              'output_processing_ms','scatter_ms','gather_ms','packing_ms','parse_ms','input_load_ms',
-             'cpu_user_ms','cpu_system_ms','effective_cpu_cores','cpu_utilization_percent']
+             'cpu_user_ms','cpu_system_ms','effective_cpu_cores','cpu_utilization_percent',
+             'first_request_ms','cpu_tuning_total_ms']
     for (_,config),rows in groups.items():
         row={k:v for k,v in rows[0].items() if k not in metrics and k not in ('repeat_id','output_hash')}
         row['samples']=len(rows)
@@ -269,7 +273,9 @@ def main():
     parser.add_argument('--tile-words',nargs='+',type=int,default=[8])
     parser.add_argument('--groups',nargs='+',type=int,default=[4])
     parser.add_argument('--simd',choices=['avx2','packed'],default='avx2')
-    parser.add_argument('--cpu-policy',choices=['fixed','adaptive'],default='fixed')
+    parser.add_argument('--cpu-policy',choices=['fixed','adaptive','autotune'],default='fixed')
+    parser.add_argument('--cpu-tune-repeats',type=int,default=3)
+    parser.add_argument('--cpu-min-gate-words',type=int,default=131072)
     parser.add_argument('--backends',nargs='+',default=['abc-packed','current-packed','current-simd','current-pthread'],
         choices=['abc-packed','abc-scalar','current-scalar','current-packed','current-simd','current-pthread'])
     parser.add_argument('--include-original-scalar',action='store_true')
@@ -301,6 +307,8 @@ def main():
         parser.error('Invalid repeats, patterns, threads or seeds')
     if args.memory_budget_mib<1 or not all(0<t<=1<<20 for t in args.tile_words) or not all(g in (1,2,4,8) for g in args.groups):
         parser.error('Invalid memory budget, tile words or groups')
+    if not 1<=args.cpu_tune_repeats<=9 or not 1<=args.cpu_min_gate_words<=1<<30:
+        parser.error('Invalid CPU tuning repeats or parallel-work threshold')
     selected=[];lookup={item['id']:item for item in choices}
     if args.all_circuits:selected.extend(choices)
     for value in args.circuit or []:
@@ -403,7 +411,7 @@ def main():
                     command=['taskset','-c',','.join(map(str,cpus))]
                     if job['engine']=='mpi':command+=['mpirun','--bind-to','none','--nooversubscribe','-np',str(job['ranks']),str(ROOT/'build/mpi/benchmark_mpi')]
                     else:command+=[str(binary),'--engine',job['engine'],'--memory-limit-mib',str(args.memory_budget_mib)]
-                    command += common+['--cpu-policy',args.cpu_policy,'--reference-file',str(expected),'--output-file',str(output),'--metadata-file',str(metadata),
+                    command += common+['--cpu-policy',args.cpu_policy,'--cpu-tune-repeats',str(args.cpu_tune_repeats),'--cpu-min-gate-words',str(args.cpu_min_gate_words),'--reference-file',str(expected),'--output-file',str(output),'--metadata-file',str(metadata),
                         '--threads',str(job['threads']),'--simd',job['simd'],'--groups',str(job['groups']),'--tile-words',str(job['tile']),
                         '--thread-schedule',args.thread_schedule,'--thread-chunk',str(args.thread_chunk),'--warmup',str(args.warmup),'--repeat',str(args.repeat),'--verify','--json',str(samples)]
                     if job['engine']=='mpi':command+=['--mpi-schedule',args.mpi_schedule,'--mpi-chunk',str(args.mpi_chunk)]

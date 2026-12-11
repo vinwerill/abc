@@ -362,8 +362,12 @@ int main(int argc,char** argv) {
             Json threads=Json::array();for(auto& w:pool.stats())threads.push_back({{"thread",w.id},{"cpu",w.cpu},{"tiles",w.tiles},{"elapsed_ms",w.elapsed*1000},{"buffer_bytes",w.buffer.capacity()*8}});
             local.update({{"rank",rank_id},{"hostname",hostname},{"cpu_model",cpu_model()},{"cpus",cpus},{"assigned_words",t.words},{"assigned_patterns",actual_patterns},{"assigned_tiles",t.tiles},{"completed_tasks",t.tasks},{"compute_ms",t.compute*1000},{"scatter_ms",t.scatter*1000},{"gather_ms",t.gather*1000},{"input_generation_ms",t.input*1000},{"packing_ms",t.packing*1000},{"reorder_ms",t.reorder*1000},{"broadcast_ms",t.broadcast*1000},{"wait_ms",t.wait*1000},{"scheduling_ms",t.scheduling*1000},{"elapsed_ms",elapsed*1000},{"thread_stats",threads},{"circuit_bytes",circuit.bytes()},{"local_input_bytes",buf.input.capacity()*8},{"local_output_bytes",buf.output.capacity()*8},{"thread_buffer_bytes",pool.bytes()},{"send_buffer_bytes",buf.send.capacity()*8},{"receive_buffer_bytes",buf.receive.capacity()*8},{"explicit_allocated_bytes",buf.bytes()+pool.bytes()+circuit.bytes()+(global_input.capacity()+output.capacity()+reference.capacity())*8},{"calibrated_throughput",rates[rank_id]},{"partition_weight",weights[rank_id]}});
             local["cpu_policy"]=cfg.cpu_policy;
+            local["cpu_min_gate_words"]=cfg.min_gate_words;
             local["effective_tile_words"]=pool.effective_tile();
             local["effective_workers"]=pool.effective_workers();
+            local["cpu_tuning_total_ms"]=pool.tuning_ms();
+            local["cpu_tuning_calls"]=pool.tuning_count();
+            local["cpu_tune_cache_hits"]=pool.tuning_cache_hits();
             local["assigned_words_start"]=dynamic?Json(nullptr):Json(edges[rank_id]);
             auto all=gather_json(local);
             if(!rank_id) {
@@ -383,6 +387,7 @@ int main(int argc,char** argv) {
                 row["point_to_point_api_calls_rank0"]=dynamic?t.messages:0;
                 row["telemetry_schema"]=3;
                 row["cpu_policy"]=cfg.cpu_policy;
+                row["cpu_tuning_total_ms_max_rank"]=maximum("cpu_tuning_total_ms");
                 row["input_source"]=cfg.input_file.empty()?"generated":"external-file";
                 row["verification_reference"]=cfg.reference_file.empty()?"custom-scalar":"ABC original packed output";
                 row["input_load_ms"]=input_load_ms;

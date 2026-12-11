@@ -156,6 +156,7 @@ int main(int argc,char** argv) {
         std::vector<uint64_t> current_output;
         bool reference_ready=!cfg.reference_file.empty();
         double setup_ms=(now()-process_start)*1000;
+        double first_request_ms=0;
         for(int repeat=-cfg.warmup;repeat<cfg.repeat;++repeat) {
             Vec_Wrd_t* original_output=nullptr;Vec_Int_t* scalar_output=nullptr;
             if(pool)pool->reset_stats();
@@ -176,6 +177,7 @@ int main(int argc,char** argv) {
             if(cfg.patterns%64)for(size_t o=0;o<pos;++o)values[o*words+words-1]&=(uint64_t(1)<<(cfg.patterns%64))-1;
             double output_processing_ms=(now()-processing_start)*1000;
             double total_ms=(now()-start)*1000;
+            if(repeat==-cfg.warmup)first_request_ms=total_ms;
             getrusage(RUSAGE_SELF,&after);
             auto milliseconds=[](timeval value){return value.tv_sec*1000.0+value.tv_usec/1000.0;};
             double cpu_user_ms=milliseconds(after.ru_utime)-milliseconds(before.ru_utime);
@@ -197,8 +199,21 @@ int main(int argc,char** argv) {
                     {"actual_busy_threads",busy},{"thread_buffer_bytes",thread_bytes},{"thread_stats",threads},{"timing_scope","loaded inputs -> simulator API -> packed output and tail mask; validation/I/O excluded"}});
                 row["cpu_user_ms"]=cpu_user_ms;row["cpu_system_ms"]=cpu_system_ms;
                 row["cpu_policy"]=cfg.cpu_policy;
+                row["cpu_min_gate_words"]=cfg.min_gate_words;
                 row["effective_tile_words"]=pool?pool->effective_tile():cfg.tile;
                 row["effective_workers"]=pool?pool->effective_workers():1;
+                row["cpu_tuning_total_ms"]=pool?pool->tuning_ms():0;
+                row["first_request_ms"]=first_request_ms;
+                row["cpu_tuning_last_ms"]=pool?pool->last_tuning_ms():0;
+                row["cpu_tuning_calls"]=pool?pool->tuning_count():0;
+                row["cpu_tune_cache_hits"]=pool?pool->tuning_cache_hits():0;
+                row["cpu_tune_cache_hit"]=pool?pool->tuning_cache_hit():false;
+                if(pool && repeat==0) {
+                    row["cpu_tuning_trials"]=Json::array();
+                    for(auto trial:pool->tuning_trials())row["cpu_tuning_trials"].push_back({
+                        {"words",trial.words},{"workers",trial.workers},{"tile_words",trial.tile},
+                        {"batch",trial.batch},{"median_ms",trial.median_ms}});
+                }
                 row["graph_loader"]=engine=="current"?"ABC Mini_AigerRead":"independent binary AIGER decode + ABC Gia_ManAppend constructors, no simplification";
                 row["effective_cpu_cores"]=(cpu_user_ms+cpu_system_ms)/total_ms;
                 row["cpu_utilization_percent"]=(cpu_user_ms+cpu_system_ms)/total_ms/cfg.threads*100;

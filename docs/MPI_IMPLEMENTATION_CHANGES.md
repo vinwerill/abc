@@ -1,5 +1,7 @@
 # CPU／MPI 實際修改紀錄
 
+2026-12-11 Router／log2後續：`Pool::heuristic()`抽出既有規則並將gate-word門檻參數化；`run_plan()`分離指定設定的執行；`tune()`新增少量候選的暖身、pilot、打亂順序測量、完整輸出核對與選擇；`run()`增加8項FIFO的同Pool plan cache。新增首次request、校準成本、cache hits／calls與候選trace，CPU／MPI與PowerShell入口支援新參數。實際改動：[核心diff](MPI_CPU_AUTOTUNE_DIFF.md)；方法、原版驗證、有效與無效案例：[實驗文件](MPI_CPU_AUTOTUNE.md)。沒有預設啟用autotune或更改128K預設門檻。
+
 2026-12-11 清理後復原：先前PowerShell清理指令的`-LiteralPath`／`-Include`組合未正確限制副檔名，導致`src`原始碼誤刪。2,654個受版本控制檔案已由HEAD復原；尚未提交的`src/mpi/mpi_main.cpp`外部matrix I/O、ABC reference驗證、schema3 RSS與adaptive telemetry依保留的介面與修改紀錄補回。CPU／MPI已重新編譯，新增`benchmarks/test_mpi_file_io.py`以不同於CLI seed的實際inputs及獨立Python公式驗證48個MPI／Hybrid設定、96次repeats，涵蓋兩種policy、四種schedule、tail、zero work、recycling及完整metadata；破壞reference的失敗定位亦通過。歷史source snapshots已清除，不宣稱復原後MPI檔案與歷史量測版本逐byte一致。往後清理應先以`Where-Object`明確核對副檔名；不要依賴上述`-Include`組合。
 
 2026-12-11 後續新增 [CPU adaptive優化](MPI_CPU_OPTIMIZATION.md)：`Pool::run()`按工作量與working-set目標限制effective tile／workers；只有adaptive啟用caller participation與`evaluate_avx<G>()`外層dispatch，預設fixed保留舊路徑。比較工具與MPI增加policy／effective telemetry，新增before／fixed／adaptive對照、ASan／UBSan／TSan交替大小測試。完整[實際diff](../results/optimization/cpu-opt-v2-20261211-analysis/core_changes.patch)與來源快照以正式v2目錄為準；v1 Focus磁碟不足中斷，保留紀錄但不當成完整成功。

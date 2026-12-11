@@ -8,7 +8,9 @@ param(
     [int[]]$Threads = @(8),
     [int[]]$TileWords = @(8),
     [int[]]$Groups = @(4),
-    [ValidateSet('fixed', 'adaptive')][string]$CpuPolicy = 'fixed',
+    [ValidateSet('fixed', 'adaptive', 'autotune')][string]$CpuPolicy = 'fixed',
+    [ValidateRange(1,9)][int]$CpuTuneRepeats = 3,
+    [ValidateRange(1,1073741824)][int]$CpuMinGateWords = 131072,
     [string[]]$MpiConfig = @(),
     [int]$Warmup = 3,
     [int]$Repeat = 10,
@@ -30,6 +32,8 @@ if ($ListCircuits) {
     $arguments += '--tile-words'; $arguments += @($TileWords | ForEach-Object { [string]$_ })
     $arguments += '--groups'; $arguments += @($Groups | ForEach-Object { [string]$_ })
     $arguments += @('--cpu-policy', $CpuPolicy)
+    $arguments += @('--cpu-tune-repeats', [string]$CpuTuneRepeats)
+    $arguments += @('--cpu-min-gate-words', [string]$CpuMinGateWords)
     if ($MpiConfig.Count) { $arguments += '--mpi-config'; $arguments += $MpiConfig }
     $arguments += @('--warmup', [string]$Warmup, '--repeat', [string]$Repeat)
     if ($RunId) { $arguments += @('--run-id', $RunId) }

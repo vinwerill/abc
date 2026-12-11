@@ -1,5 +1,7 @@
 # ABC 原版與目前版本的可選電路 Benchmark
 
+新增`--cpu-policy autotune`／PowerShell `-CpuPolicy autotune`、`--cpu-tune-repeats`／`-CpuTuneRepeats`及`--cpu-min-gate-words`／`-CpuMinGateWords`。校準與快取生命週期、128K／256K／512K門檻及實際回本量測，請看 [Router／log2實驗](MPI_CPU_AUTOTUNE.md)。預設fixed與adaptive的128K預設門檻維持不變。
+
 後續CPU優化可選 `--cpu-policy adaptive`（PowerShell `-CpuPolicy adaptive`），預設fixed。Adaptive把threads／tile當上限，會依工作量與working-set目標選擇effective設定；詳細方法、實際diff與前後實驗見 [CPU優化紀錄](MPI_CPU_OPTIMIZATION.md)。不能只看requested參數推論實際平行度，請同時看effective與busy telemetry。
 
 ## 目的與比較基準

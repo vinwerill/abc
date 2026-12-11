@@ -30,7 +30,7 @@ def main():
         input_file=out/f'input-{patterns}.bin';reference=out/f'reference-{patterns}.bin'
         input_file.write_bytes(matrix(b'AIGIN001',2,patterns,inputs))
         expected=matrix(b'AIGOUT01',7,patterns,[v for row in values for v in row]);reference.write_bytes(expected)
-        for policy in ['fixed','adaptive']:
+        for policy in ['fixed','adaptive','autotune']:
             for schedule in ['static','weighted','dynamic','guided']:
                 for recycle in [0,1]:
                     name=f'p{patterns}-{policy}-{schedule}-r{recycle}'
